@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 // TODO: shudhu anonKey bodlan (Supabase publishable key)
 const url = 'https://ydhsxmhbfhuujkeqwuel.supabase.co/functions/v1/chat';
-const anonKey = 'YOUR_ANON_KEY';
+const anonKey = 'sb_publishable_WyQLAIpx1JQR5aagkJJr5g_qTDMJllP';
 
 // Model selector list. Function-er PROVIDERS list-er shathe mil rakhben.
 const models = <String, String>{
