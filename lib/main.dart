@@ -1,20 +1,26 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:http/http.dart' as http;
+import 'package:open_filex/open_filex.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// TODO: shudhu anonKey bodlan (Supabase publishable key)
 const url = 'https://ydhsxmhbfhuujkeqwuel.supabase.co/functions/v1/chat';
 const anonKey = 'sb_publishable_WyQLAIpx1JQR5aagkJJr5g_qTDMJllP';
+
+// Auto-update: GitHub repo (public hote hobe) jekhane Releases-e APK upload hoy
+const updateRepo = 'xddzir69/AI';
 
 // Model selector list. Function-er PROVIDERS list-er shathe mil rakhben.
 const models = <String, String>{
   'openai/gpt-oss-120b': 'GPT-OSS 120B (smart)',
   'openai/gpt-oss-20b': 'GPT-OSS 20B (fast)',
-  'cognitivecomputations/dolphin-mistral-24b-venice-edition:free':
-      'Venice Uncensored (free)',
+  'cognitivecomputations/dolphin-mistral-24b-venice-edition':
+      'Venice Uncensored (paid, cheap)',
 };
 
 // Personality list. Nijer moto bodle nite paren.
@@ -42,6 +48,108 @@ class MyApp extends StatelessWidget {
         theme: ThemeData.dark(useMaterial3: true),
         home: const ChatPage(),
       );
+}
+
+// ---------------- Auto update (GitHub Releases) ----------------
+class Updater {
+  static void _toast(BuildContext c, String t) {
+    if (!c.mounted) return;
+    ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  static Future<void> check(BuildContext context, {bool manual = false}) async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final cur = int.tryParse(info.buildNumber) ?? 0;
+      final r = await http
+          .get(
+            Uri.parse('https://api.github.com/repos/$updateRepo/releases/latest'),
+            headers: {'Accept': 'application/vnd.github+json'},
+          )
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) {
+        if (manual) _toast(context, 'Update check failed (${r.statusCode}). Repo public ache to?');
+        return;
+      }
+      final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map;
+      final tag = (j['tag_name'] ?? '').toString();
+      final latest = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+      String? apkUrl;
+      for (final a in (j['assets'] as List? ?? [])) {
+        final name = (a['name'] ?? '').toString();
+        if (name.endsWith('.apk')) {
+          apkUrl = a['browser_download_url']?.toString();
+          break;
+        }
+      }
+      if (latest <= cur || apkUrl == null) {
+        if (manual) _toast(context, 'Apni latest version-e achen (build $cur)');
+        return;
+      }
+      final notes = (j['body'] ?? '').toString().trim();
+      if (!context.mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Notun update ache'),
+          content: Text('Build $cur → $latest${notes.isEmpty ? '' : '\n\n$notes'}'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Pore')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Update')),
+          ],
+        ),
+      );
+      if (go == true && context.mounted) await _download(context, apkUrl);
+    } catch (e) {
+      if (manual) _toast(context, 'Update check error: $e');
+    }
+  }
+
+  static Future<void> _download(BuildContext context, String apkUrl) async {
+    final progress = ValueNotifier<double?>(null);
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: const Text('Download hocche...'),
+        content: ValueListenableBuilder<double?>(
+          valueListenable: progress,
+          builder: (_, v, __) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LinearProgressIndicator(value: v),
+              const SizedBox(height: 8),
+              Text(v == null ? '' : '${(v * 100).toInt()}%'),
+            ],
+          ),
+        ),
+      ),
+    );
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/update.apk');
+      final client = http.Client();
+      final res = await client.send(http.Request('GET', Uri.parse(apkUrl)));
+      final total = res.contentLength ?? 0;
+      var got = 0;
+      final sink = file.openWrite();
+      await for (final chunk in res.stream) {
+        got += chunk.length;
+        sink.add(chunk);
+        if (total > 0) progress.value = got / total;
+      }
+      await sink.close();
+      client.close();
+      if (context.mounted) Navigator.pop(context);
+      final result = await OpenFilex.open(file.path, type: 'application/vnd.android.package-archive');
+      if (result.type != ResultType.done && context.mounted) {
+        _toast(context, 'Install permission din, tarpor abar Update chapun. (${result.message})');
+      }
+    } catch (e) {
+      if (context.mounted) Navigator.pop(context);
+      _toast(context, 'Download error: $e');
+    }
+  }
 }
 
 class Msg {
@@ -107,6 +215,11 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _load();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(seconds: 2), () {
+        if (mounted) Updater.check(context);
+      });
+    });
   }
 
   Chat _newChat() => Chat(
@@ -359,6 +472,15 @@ class _ChatPageState extends State<ChatPage> {
               onTap: () async {
                 Navigator.pop(context);
                 await _newChatTap();
+              },
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.system_update),
+              title: const Text('Check for update'),
+              onTap: () {
+                Navigator.pop(context);
+                Updater.check(context, manual: true);
               },
             ),
             const Divider(height: 1),
