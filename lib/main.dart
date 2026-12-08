@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 // TODO: apnar Supabase Project URL ar anon key boshan
-const url = 'https://YOUR_PROJECT.supabase.co/functions/v1/chat';
-const anonKey = 'YOUR_ANON_KEY';
+const url = 'https://ydhsxmhbfhuujkeqwuel.supabase.co/functions/v1/chat';
+const anonKey = 'sb_publishable_WyQLAIpx1JQR5aagkJJr5g_qTDMJllP';
 
 void main() => runApp(const MyApp());
 
