@@ -1,6 +1,6 @@
 name: my_chat
 description: My free AI chat
-version: 3.0.0+1
+version: 4.0.0+1
 environment:
   sdk: ">=3.3.0 <4.0.0"
 dependencies:
@@ -12,5 +12,6 @@ dependencies:
   package_info_plus: ^8.0.0
   path_provider: ^2.1.0
   open_filex: ^4.5.0
+  markdown: ^7.2.0
 flutter:
   uses-material-design: true
