@@ -24,12 +24,22 @@ class ModelInfo {
 
 // Function-er PROVIDERS list-er shathe mil rakhben
 const modelList = <ModelInfo>[
+  ModelInfo('auto', 'Auto', 'Auto', false, 'Message dekhe shobcheye bhalo FREE model nijei bechhe nay (kokhono paid na)'),
   ModelInfo('openai/gpt-oss-120b', 'GPT-OSS 120B', 'Groq', false, 'Smartest free model, shob kaje bhalo'),
   ModelInfo('openai/gpt-oss-20b', 'GPT-OSS 20B', 'Groq', false, 'Choto ar fast'),
   ModelInfo('cognitivecomputations/dolphin-mistral-24b-venice-edition', 'Venice Uncensored', 'OpenRouter', true,
       'Paid: OpenRouter credit lagbe. Kom restricted'),
 ];
-ModelInfo modelById(String id) => modelList.firstWhere((m) => m.id == id, orElse: () => modelList.first);
+List<ModelInfo> freeModels = [];
+ModelInfo modelById(String id) {
+  for (final m in modelList) {
+    if (m.id == id) return m;
+  }
+  for (final m in freeModels) {
+    if (m.id == id) return m;
+  }
+  return ModelInfo(id, id.split('/').last.replaceAll(':free', ''), 'OpenRouter Free', false, '');
+}
 
 const personas = <String, String>{
   'Bondhu':
@@ -212,12 +222,13 @@ class Msg {
   int ts;
   bool error;
   int rating;
-  Msg(this.role, this.content, {int? ts, this.error = false, this.rating = 0})
+  String via;
+  Msg(this.role, this.content, {int? ts, this.error = false, this.rating = 0, this.via = ''})
       : ts = ts ?? DateTime.now().millisecondsSinceEpoch;
   Map<String, dynamic> toJson() =>
-      {'role': role, 'content': content, 'ts': ts, 'error': error, 'rating': rating};
+      {'role': role, 'content': content, 'ts': ts, 'error': error, 'rating': rating, 'via': via};
   factory Msg.fromJson(Map j) => Msg(j['role'] as String, j['content'] as String,
-      ts: j['ts'] as int?, error: (j['error'] ?? false) as bool, rating: (j['rating'] ?? 0) as int);
+      ts: j['ts'] as int?, error: (j['error'] ?? false) as bool, rating: (j['rating'] ?? 0) as int, via: (j['via'] ?? '') as String);
 }
 
 class Chat {
@@ -361,11 +372,41 @@ class _ChatPageState extends State<ChatPage> {
       if (sc.hasClients) _stick = sc.position.maxScrollExtent - sc.position.pixels < 120;
     });
     _load();
+    _loadFreeModels();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future.delayed(const Duration(seconds: 2), () {
         if (mounted) Updater.check(context);
       });
     });
+  }
+
+  Future<void> _loadFreeModels() async {
+    final p = await SharedPreferences.getInstance();
+    void apply(List l) {
+      freeModels = l
+          .map((e) => ModelInfo(e['id'] as String, (e['name'] ?? e['id']).toString(), 'OpenRouter Free', false,
+              (e['desc'] ?? '').toString()))
+          .toList();
+    }
+
+    try {
+      final cached = p.getString('freeModels');
+      if (cached != null) apply(jsonDecode(cached) as List);
+    } catch (_) {}
+    if (mounted) setState(() {});
+    try {
+      final r = await http
+          .post(Uri.parse(url),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $anonKey'},
+              body: jsonEncode({'action': 'models'}))
+          .timeout(const Duration(seconds: 20));
+      final l = jsonDecode(utf8.decode(r.bodyBytes))['models'];
+      if (l is List && l.isNotEmpty) {
+        apply(l);
+        await p.setString('freeModels', jsonEncode(l));
+        if (mounted) setState(() {});
+      }
+    } catch (_) {}
   }
 
   Chat _newChat() => Chat(
@@ -475,6 +516,8 @@ class _ChatPageState extends State<ChatPage> {
         });
       final res = await _client!.send(req).timeout(const Duration(seconds: 60));
       final ct = res.headers['content-type'] ?? '';
+      final used = res.headers['x-model-used'];
+      if (used != null) m.via = used;
       if (!ct.contains('text/event-stream')) {
         final body = await res.stream.bytesToString();
         var text = body;
@@ -665,40 +708,61 @@ class _ChatPageState extends State<ChatPage> {
       );
 
   void _pickModel(Chat c) {
-    final providers = <String>[];
-    for (final m in modelList) {
-      if (!providers.contains(m.provider)) providers.add(m.provider);
-    }
+    var q = '';
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (_) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.only(bottom: 16),
-          children: [
-            for (final p in providers) ...[
+      builder: (_) => StatefulBuilder(builder: (ctx, setS) {
+        final all = [...modelList, ...freeModels]
+            .where((m) => q.isEmpty || m.name.toLowerCase().contains(q) || m.id.toLowerCase().contains(q))
+            .toList();
+        final providers = <String>[];
+        for (final m in all) {
+          if (!providers.contains(m.provider)) providers.add(m.provider);
+        }
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.of(context).size.height * 0.75,
+            child: Column(children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                child: Text(p, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
-              ),
-              for (final m in modelList.where((x) => x.provider == p))
-                ListTile(
-                  selected: c.model == m.id,
-                  title: Row(children: [Flexible(child: Text(m.name)), const SizedBox(width: 8), _badge(m.paid)]),
-                  subtitle: Text(m.desc),
-                  trailing: c.model == m.id ? const Icon(Icons.check) : null,
-                  onTap: () {
-                    setState(() => c.model = m.id);
-                    _save();
-                    Navigator.pop(context);
-                  },
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  onChanged: (v) => setS(() => q = v.toLowerCase()),
+                  decoration: InputDecoration(
+                    hintText: 'Search models (${freeModels.length} free)',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
                 ),
-            ],
-          ],
-        ),
-      ),
+              ),
+              Expanded(
+                child: ListView(children: [
+                  for (final p in providers) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                      child: Text(p, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    ),
+                    for (final m in all.where((x) => x.provider == p))
+                      ListTile(
+                        selected: c.model == m.id,
+                        title: Row(children: [Flexible(child: Text(m.name)), const SizedBox(width: 8), _badge(m.paid)]),
+                        subtitle: m.desc.isEmpty ? null : Text(m.desc),
+                        trailing: c.model == m.id ? const Icon(Icons.check) : null,
+                        onTap: () {
+                          setState(() => c.model = m.id);
+                          _save();
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                  ],
+                ]),
+              ),
+            ]),
+          ),
+        );
+      }),
     );
   }
 
@@ -829,6 +893,7 @@ class _ChatPageState extends State<ChatPage> {
         if (!streaming)
           Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
             Text(time, style: small),
+            if (m.via.isNotEmpty && c.model == 'auto') Text('  ·  via ${modelById(m.via).name}', style: small),
             if (m.error && last) TextButton.icon(onPressed: () => _regen(c), icon: const Icon(Icons.refresh, size: 16), label: const Text('Retry')),
             if (!m.error) ...[
               _iconBtn(Icons.copy, 'Copy response', () => _copy(m.content, 'Response copied')),
@@ -1084,7 +1149,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _sec('Defaults for new chats'),
         DropdownButtonFormField<String>(
-          value: AppSettings.model,
+          value: modelList.any((m) => m.id == AppSettings.model) ? AppSettings.model : 'auto',
           decoration: const InputDecoration(labelText: 'Model'),
           items: modelList
               .map((m) => DropdownMenuItem(value: m.id, child: Text('${m.name} (${m.provider}, ${m.paid ? 'paid' : 'free'})')))
