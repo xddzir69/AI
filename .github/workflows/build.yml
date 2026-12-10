@@ -23,11 +23,21 @@ jobs:
           f=android/app/src/main/AndroidManifest.xml
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <application|' $f
           sed -i 's|android:label="my_chat"|android:label="My AI Chat"|' $f
+          python3 - << 'PY'
+          f = 'android/app/src/main/AndroidManifest.xml'
+          s = open(f).read()
+          flt = '<intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="io.mychat.app" android:host="login-callback"/></intent-filter>'
+          s = s.replace('</activity>', flt + '</activity>', 1)
+          open(f, 'w').write(s)
+          PY
       - name: Use fixed signing key
         run: |
           mkdir -p ~/.android
           cp debug.keystore ~/.android/debug.keystore
       - run: flutter pub get
+      - name: App icon
+        continue-on-error: true
+        run: dart run flutter_launcher_icons
       - run: flutter build apk --release --build-number=${{ github.run_number }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk my-chat.apk
       - uses: softprops/action-gh-release@v2
