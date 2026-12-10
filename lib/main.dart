@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -9,12 +10,21 @@ import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 const url = 'https://ydhsxmhbfhuujkeqwuel.supabase.co/functions/v1/chat';
 const anonKey = 'sb_publishable_WyQLAIpx1JQR5aagkJJr5g_qTDMJllP';
 
 // Auto-update: GitHub repo (public) jekhane Releases-e APK upload hoy
 const updateRepo = 'xddzir69/AI';
+
+Map<String, String> apiHeaders() {
+  var token = anonKey;
+  try {
+    token = Supabase.instance.client.auth.currentSession?.accessToken ?? anonKey;
+  } catch (_) {}
+  return {'Content-Type': 'application/json', 'Authorization': 'Bearer $token', 'apikey': anonKey};
+}
 
 class ModelInfo {
   final String id, name, provider, desc;
@@ -70,6 +80,10 @@ class AppSettings {
   static String mode = 'Bondhu';
   static double temp = 0.8;
   static String custom = '';
+  static String instructions = '';
+  static List<String> memory = [];
+  static bool memoryOn = true;
+  static int profileUpdated = 0;
   static final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.system);
 
   static Future<void> load() async {
@@ -79,6 +93,10 @@ class AppSettings {
     mode = p.getString('dmode') ?? mode;
     temp = p.getDouble('temp') ?? temp;
     custom = p.getString('custom') ?? '';
+    instructions = p.getString('instr') ?? '';
+    memory = p.getStringList('memory') ?? [];
+    memoryOn = p.getBool('memoryOn') ?? true;
+    profileUpdated = p.getInt('profUpd') ?? 0;
     themeNotifier.value = theme;
   }
 
@@ -89,12 +107,17 @@ class AppSettings {
     await p.setString('dmode', mode);
     await p.setDouble('temp', temp);
     await p.setString('custom', custom);
+    await p.setString('instr', instructions);
+    await p.setStringList('memory', memory);
+    await p.setBool('memoryOn', memoryOn);
+    await p.setInt('profUpd', profileUpdated);
   }
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppSettings.load();
+  await Supabase.initialize(url: 'https://ydhsxmhbfhuujkeqwuel.supabase.co', anonKey: anonKey);
   runApp(const MyApp());
 }
 
@@ -363,11 +386,21 @@ class _ChatPageState extends State<ChatPage> {
   bool _stop = false;
   bool _stick = true;
   http.Client? _client;
+  StreamSubscription? _authSub;
+  Timer? _syncTimer;
+  bool _syncing = false;
+  String _lastSync = '';
 
   @override
   void initState() {
     super.initState();
     focus.addListener(() => setState(() {}));
+    _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((d) {
+      if (mounted) setState(() {});
+      if (d.session != null && d.event == AuthChangeEvent.signedIn) {
+        Future.delayed(const Duration(seconds: 1), () => syncNow(manual: true));
+      }
+    });
     sc.addListener(() {
       if (sc.hasClients) _stick = sc.position.maxScrollExtent - sc.position.pixels < 120;
     });
@@ -378,6 +411,128 @@ class _ChatPageState extends State<ChatPage> {
         if (mounted) Updater.check(context);
       });
     });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    _syncTimer?.cancel();
+    super.dispose();
+  }
+
+  SupabaseClient get _sb => Supabase.instance.client;
+  User? get _user => _sb.auth.currentUser;
+
+  Future<void> _signIn() async {
+    try {
+      await _sb.auth.signInWithOAuth(OAuthProvider.google, redirectTo: 'io.mychat.app://login-callback/');
+    } catch (e) {
+      _toast('Login error: $e');
+    }
+  }
+
+  Future<void> _signOut() async {
+    await _sb.auth.signOut();
+    if (mounted) setState(() {});
+    _toast('Signed out (chat phone-e thakbe)');
+  }
+
+  void _scheduleSync() {
+    if (_user == null) return;
+    _syncTimer?.cancel();
+    _syncTimer = Timer(const Duration(seconds: 3), () => syncNow());
+  }
+
+  Future<void> _tomb(List<String> ids) async {
+    final p = await SharedPreferences.getInstance();
+    final t = (p.getStringList('tombstones') ?? []).toSet()..addAll(ids);
+    await p.setStringList('tombstones', t.toList());
+  }
+
+  Future<void> syncNow({bool manual = false}) async {
+    final u = _user;
+    if (u == null || _syncing || !ready) return;
+    if (busy) {
+      _scheduleSync();
+      return;
+    }
+    setState(() => _syncing = true);
+    try {
+      final p = await SharedPreferences.getInstance();
+      final tomb = (p.getStringList('tombstones') ?? []).toSet();
+      final rows = await _sb.from('chats').select('id,updated_at,deleted,data').eq('user_id', u.id);
+      final remote = <String, Map<String, dynamic>>{};
+      for (final r in rows) {
+        remote[r['id'] as String] = r;
+      }
+      final curId = current?.id;
+
+      // pull
+      for (final r in remote.values) {
+        final id = r['id'] as String;
+        final ru = (r['updated_at'] as num).toInt();
+        final idx = chats.indexWhere((c) => c.id == id);
+        if (r['deleted'] == true) {
+          if (idx >= 0) chats.removeAt(idx);
+        } else if (idx < 0) {
+          if (!tomb.contains(id)) chats.add(Chat.fromJson(r['data'] as Map));
+        } else if (ru > chats[idx].updated) {
+          chats[idx] = Chat.fromJson(r['data'] as Map);
+        }
+      }
+
+      // push
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final up = <Map<String, dynamic>>[];
+      for (final c in chats) {
+        if (c.msgs.isEmpty) continue;
+        final r = remote[c.id];
+        final ru = r == null ? null : (r['updated_at'] as num).toInt();
+        if (r == null || r['deleted'] == true || c.updated > (ru ?? 0)) {
+          up.add({'user_id': u.id, 'id': c.id, 'updated_at': c.updated, 'deleted': false, 'data': c.toJson()});
+        }
+      }
+      for (final id in tomb) {
+        final r = remote[id];
+        if (r == null || r['deleted'] != true) {
+          up.add({'user_id': u.id, 'id': id, 'updated_at': now, 'deleted': true, 'data': <String, dynamic>{}});
+        }
+      }
+      for (var i = 0; i < up.length; i += 20) {
+        await _sb.from('chats').upsert(up.sublist(i, i + 20 > up.length ? up.length : i + 20), onConflict: 'user_id,id');
+      }
+      await p.remove('tombstones');
+
+      // profile (instructions + memory)
+      final pr = await _sb.from('profiles').select().eq('user_id', u.id).maybeSingle();
+      final rpu = pr == null ? 0 : (pr['updated_at'] as num).toInt();
+      if (pr != null && rpu > AppSettings.profileUpdated) {
+        AppSettings.instructions = (pr['instructions'] ?? '') as String;
+        AppSettings.memory = ((pr['memory'] ?? []) as List).map((e) => e.toString()).toList();
+        AppSettings.profileUpdated = rpu;
+        await AppSettings.save();
+      } else if (AppSettings.profileUpdated > rpu) {
+        await _sb.from('profiles').upsert({
+          'user_id': u.id,
+          'updated_at': AppSettings.profileUpdated,
+          'instructions': AppSettings.instructions,
+          'memory': AppSettings.memory,
+        }, onConflict: 'user_id');
+      }
+
+      if (chats.where((c) => !c.archived).isEmpty) chats.insert(0, _newChat());
+      chats.sort((a, b) => b.updated.compareTo(a.updated));
+      current = chats.firstWhere((c) => c.id == curId, orElse: () => chats.firstWhere((c) => !c.archived));
+      await p.setString('chats', jsonEncode(chats.map((c) => c.toJson()).toList()));
+      final t = DateTime.now();
+      _lastSync = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+      if (manual) _toast('Sync complete');
+    } catch (e) {
+      _lastSync = 'failed';
+      if (manual) _toast('Sync error: $e');
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
   }
 
   Future<void> _loadFreeModels() async {
@@ -397,7 +552,7 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final r = await http
           .post(Uri.parse(url),
-              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $anonKey'},
+              headers: apiHeaders(),
               body: jsonEncode({'action': 'models'}))
           .timeout(const Duration(seconds: 20));
       final l = jsonDecode(utf8.decode(r.bodyBytes))['models'];
@@ -432,16 +587,26 @@ class _ChatPageState extends State<ChatPage> {
     });
     if (mounted) setState(() => ready = true);
     _scrollDown(force: true);
+    if (_user != null) syncNow();
   }
 
   Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
     await p.setString('chats', jsonEncode(chats.map((c) => c.toJson()).toList()));
+    _scheduleSync();
   }
 
   String _systemFor(Chat c) {
-    if (c.persona == 'Custom') return AppSettings.custom.isEmpty ? personas['Normal']! : AppSettings.custom;
-    return personas[c.persona] ?? personas['Normal']!;
+    var s = c.persona == 'Custom'
+        ? (AppSettings.custom.isEmpty ? personas['Normal']! : AppSettings.custom)
+        : (personas[c.persona] ?? personas['Normal']!);
+    if (AppSettings.instructions.trim().isNotEmpty) {
+      s += '\n\nUser-er custom instructions:\n${AppSettings.instructions.trim()}';
+    }
+    if (AppSettings.memoryOn && AppSettings.memory.isNotEmpty) {
+      s += '\n\nUser-er bishoye ja mone rakhte hobe:\n${AppSettings.memory.map((m) => '- $m').join('\n')}';
+    }
+    return s;
   }
 
   void _scrollDown({bool force = false}) {
@@ -482,6 +647,20 @@ class _ChatPageState extends State<ChatPage> {
     final text = (override ?? ctrl.text).trim();
     if (text.isEmpty || busy || current == null) return;
     final chat = current!;
+    final mm = RegExp(r'^(remember|mone rakho|mone rekho|মনে রাখো|মনে রেখো)\s*[:,\-]?\s*(.+)$',
+            caseSensitive: false, dotAll: true)
+        .firstMatch(text);
+    if (mm != null && AppSettings.memoryOn) {
+      var item = mm.group(2)!.trim();
+      if (item.length > 300) item = item.substring(0, 300);
+      if (AppSettings.memory.length < 50 && !AppSettings.memory.contains(item)) {
+        AppSettings.memory.add(item);
+        AppSettings.profileUpdated = DateTime.now().millisecondsSinceEpoch;
+        await AppSettings.save();
+        _scheduleSync();
+        _toast('Memory-te rakha holo');
+      }
+    }
     if (override == null) ctrl.clear();
     setState(() {
       chat.msgs.add(Msg('user', text));
@@ -506,7 +685,7 @@ class _ChatPageState extends State<ChatPage> {
     _client = http.Client();
     try {
       final req = http.Request('POST', Uri.parse(url))
-        ..headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer $anonKey'})
+        ..headers.addAll(apiHeaders())
         ..body = jsonEncode({
           'model': chat.model,
           'system': _systemFor(chat),
@@ -629,6 +808,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _delete(Chat c) async {
     if (!await _confirm('Delete chat?', '"${c.title}" permanently muche jabe.')) return;
+    await _tomb([c.id]);
     setState(() {
       chats.remove(c);
       if (chats.where((x) => !x.archived).isEmpty) chats.insert(0, _newChat());
@@ -654,6 +834,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _clearAll() async {
+    await _tomb(chats.map((x) => x.id).toList());
     final n = _newChat();
     setState(() {
       chats = [n];
@@ -1059,6 +1240,23 @@ class _ChatPageState extends State<ChatPage> {
             ),
             Expanded(child: ListView(children: _chatTiles())),
             const Divider(height: 1),
+            Builder(builder: (_) {
+              final u = _user;
+              return ListTile(
+                dense: true,
+                leading: Icon(u == null ? Icons.login : Icons.cloud_done),
+                title: Text(u == null ? 'Sign in with Google' : (u.email ?? 'Signed in'), maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: u == null ? const Text('Cloud sync on korte') : Text(_syncing ? 'Syncing...' : (_lastSync.isEmpty ? 'Tap to sync' : 'Synced $_lastSync')),
+                onTap: () {
+                  if (u == null) {
+                    Navigator.pop(context);
+                    _signIn();
+                  } else {
+                    syncNow(manual: true);
+                  }
+                },
+              );
+            }),
             ListTile(
               leading: const Icon(Icons.system_update),
               title: const Text('Check for update'),
@@ -1077,6 +1275,10 @@ class _ChatPageState extends State<ChatPage> {
                   MaterialPageRoute(
                     builder: (_) => SettingsPage(
                       onClearAll: _clearAll,
+                      onSignIn: _signIn,
+                      onSignOut: _signOut,
+                      onSync: () => syncNow(manual: true),
+                      onProfileChanged: _scheduleSync,
                       onExportAll: () => _copy(chats.map(_exportText).join('\n-----\n'), 'All chats copied'),
                     ),
                   ),
@@ -1107,16 +1309,47 @@ class _ChatPageState extends State<ChatPage> {
 class SettingsPage extends StatefulWidget {
   final Future<void> Function() onClearAll;
   final VoidCallback onExportAll;
-  const SettingsPage({super.key, required this.onClearAll, required this.onExportAll});
+  final VoidCallback onSignIn;
+  final Future<void> Function() onSignOut;
+  final VoidCallback onSync;
+  final VoidCallback onProfileChanged;
+  const SettingsPage({
+    super.key,
+    required this.onClearAll,
+    required this.onExportAll,
+    required this.onSignIn,
+    required this.onSignOut,
+    required this.onSync,
+    required this.onProfileChanged,
+  });
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
   String ver = '';
+  final _instr = TextEditingController(text: AppSettings.instructions);
+  final _memCtrl = TextEditingController();
+  StreamSubscription? _sub;
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  void _profileTouch() {
+    AppSettings.profileUpdated = DateTime.now().millisecondsSinceEpoch;
+    AppSettings.save();
+    widget.onProfileChanged();
+  }
+
   @override
   void initState() {
     super.initState();
+    _sub = Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+      if (mounted) setState(() {});
+    });
     PackageInfo.fromPlatform().then((i) {
       if (mounted) setState(() => ver = '${i.version} (build ${i.buildNumber})');
     });
@@ -1132,6 +1365,79 @@ class _SettingsPageState extends State<SettingsPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
+        _sec('Account & cloud sync'),
+        Builder(builder: (_) {
+          final u = Supabase.instance.client.auth.currentUser;
+          if (u == null) {
+            return ListTile(
+              leading: const Icon(Icons.login),
+              title: const Text('Sign in with Google'),
+              subtitle: const Text('Chat history cloud-e save o sync hobe'),
+              onTap: widget.onSignIn,
+            );
+          }
+          return Column(children: [
+            ListTile(leading: const Icon(Icons.account_circle), title: Text(u.email ?? 'Signed in'), subtitle: const Text('Cloud sync on')),
+            ListTile(leading: const Icon(Icons.sync), title: const Text('Sync now'), onTap: widget.onSync),
+            ListTile(
+              leading: const Icon(Icons.logout),
+              title: const Text('Sign out'),
+              onTap: () async {
+                await widget.onSignOut();
+                if (mounted) setState(() {});
+              },
+            ),
+          ]);
+        }),
+        _sec('Personalization'),
+        TextField(
+          controller: _instr,
+          maxLines: 4,
+          maxLength: 1000,
+          decoration: const InputDecoration(
+            labelText: 'Custom instructions',
+            hintText: 'jemon: ami Bangla-te kotha boli, chhoto uttor dao',
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (v) {
+            AppSettings.instructions = v;
+            _profileTouch();
+          },
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Memory'),
+          subtitle: const Text('"remember: ..." ba "mone rakho: ..." likhle AI mone rakhbe'),
+          value: AppSettings.memoryOn,
+          onChanged: (v) {
+            setState(() => AppSettings.memoryOn = v);
+            AppSettings.save();
+          },
+        ),
+        for (var i = 0; i < AppSettings.memory.length; i++)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(AppSettings.memory[i]),
+            trailing: IconButton(
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: () {
+                setState(() => AppSettings.memory.removeAt(i));
+                _profileTouch();
+              },
+            ),
+          ),
+        TextField(
+          controller: _memCtrl,
+          decoration: const InputDecoration(hintText: 'Notun memory jog korun, Enter chapun', isDense: true),
+          onSubmitted: (v) {
+            final t = v.trim();
+            if (t.isEmpty || AppSettings.memory.length >= 50) return;
+            setState(() => AppSettings.memory.add(t.length > 300 ? t.substring(0, 300) : t));
+            _memCtrl.clear();
+            _profileTouch();
+          },
+        ),
         _sec('Appearance'),
         SegmentedButton<ThemeMode>(
           segments: const [
