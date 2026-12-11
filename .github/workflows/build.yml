@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -46,6 +46,12 @@ jobs:
           cat > ~/.gradle/init.d/compilesdk.gradle << 'EOF'
           def sdk = (System.getenv('KOTHA_COMPILE_SDK') ?: '36') as Integer
           allprojects { p ->
+            // Android lint crashes on some plugins (JDK/lint bug); skip lint for release builds
+            p.tasks.configureEach { t ->
+              if (t.name.startsWith('lintVital') || t.name.startsWith('lintAnalyze') || t.name.startsWith('lintReport')) {
+                t.enabled = false
+              }
+            }
             p.afterEvaluate {
               def ext = p.extensions.findByName('android')
               if (ext != null) {
