@@ -620,8 +620,7 @@ class _GridPainter extends CustomPainter {
 
 class LoginPage extends StatelessWidget {
   final VoidCallback onGoogle;
-  final VoidCallback onSkip;
-  const LoginPage({super.key, required this.onGoogle, required this.onSkip});
+  const LoginPage({super.key, required this.onGoogle});
 
   Widget _pill(BuildContext context, Widget icon, String label, VoidCallback f, {bool subtle = false}) {
     final cs = Theme.of(context).colorScheme;
@@ -661,7 +660,7 @@ class LoginPage extends StatelessWidget {
                   const Spacer(flex: 4),
                   const Text('Welcome to $appName.', style: TextStyle(fontSize: 21)),
                   const SizedBox(height: 12),
-                  Text('Your free AI chat in Bangla and English.\nSign in to keep your chats in sync.',
+                  Text('Your free AI chat in Bangla and English.\nSign in to continue.',
                       textAlign: TextAlign.center, style: TextStyle(fontSize: 15, color: cs.onSurfaceVariant)),
                   const Spacer(flex: 2),
                   _pill(
@@ -670,8 +669,6 @@ class LoginPage extends StatelessWidget {
                     'Continue with Google',
                     onGoogle,
                   ),
-                  const SizedBox(height: 12),
-                  _pill(context, const Icon(Icons.arrow_forward, size: 20), 'Continue without account', onSkip, subtle: true),
                   const Spacer(flex: 2),
                   Text('Your chats are stored securely in your account.',
                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
@@ -847,7 +844,6 @@ class _ChatPageState extends State<ChatPage> {
   StreamSubscription? _authSub;
   Timer? _syncTimer;
   bool _syncing = false;
-  bool _guest = false;
   String _lastSync = '';
 
   @override
@@ -857,6 +853,7 @@ class _ChatPageState extends State<ChatPage> {
     _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((d) {
       if (mounted) setState(() {});
       if (d.session != null && d.event == AuthChangeEvent.signedIn) {
+        _loadFreeModels();
         Future.delayed(const Duration(seconds: 1), () => syncNow(manual: true));
       }
     });
@@ -1397,9 +1394,10 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _signOut() async {
     await _sb.auth.signOut();
-    final sp = await SharedPreferences.getInstance();
-    await sp.setBool('guest', false);
-    if (mounted) setState(() => _guest = false);
+    if (mounted) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      setState(() {});
+    }
     _toast('Signed out');
   }
 
@@ -1540,7 +1538,6 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
-    _guest = p.getBool('guest') ?? false;
     final raw = p.getString('chats');
     if (raw != null) {
       try {
@@ -2201,15 +2198,8 @@ class _ChatPageState extends State<ChatPage> {
     if (!ready || current == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
-    if (_user == null && !_guest) {
-      return LoginPage(
-        onGoogle: _signIn,
-        onSkip: () async {
-          final p = await SharedPreferences.getInstance();
-          await p.setBool('guest', true);
-          if (mounted) setState(() => _guest = true);
-        },
-      );
+    if (_user == null) {
+      return LoginPage(onGoogle: _signIn);
     }
     final c = current!;
     return Scaffold(
