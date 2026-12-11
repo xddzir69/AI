@@ -1,16 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io';
+import 'package:archive/archive.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart' show PdfPageFormat;
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+
+const appName = 'Kotha';
 
 const url = 'https://ydhsxmhbfhuujkeqwuel.supabase.co/functions/v1/chat';
 const anonKey = 'sb_publishable_WyQLAIpx1JQR5aagkJJr5g_qTDMJllP';
@@ -32,13 +41,13 @@ class ModelInfo {
   const ModelInfo(this.id, this.name, this.provider, this.paid, this.desc);
 }
 
-// Function-er PROVIDERS list-er shathe mil rakhben
+// Keep in sync with the PROVIDERS list in the Edge Function
 const modelList = <ModelInfo>[
-  ModelInfo('auto', 'Auto', 'Auto', false, 'Message dekhe shobcheye bhalo FREE model nijei bechhe nay (kokhono paid na)'),
-  ModelInfo('openai/gpt-oss-120b', 'GPT-OSS 120B', 'Groq', false, 'Smartest free model, shob kaje bhalo'),
-  ModelInfo('openai/gpt-oss-20b', 'GPT-OSS 20B', 'Groq', false, 'Choto ar fast'),
+  ModelInfo('auto', 'Auto', 'Auto', false, 'Picks the best free model for each message (never paid)'),
+  ModelInfo('openai/gpt-oss-120b', 'GPT-OSS 120B', 'Groq', false, 'Smartest free model, great for most tasks'),
+  ModelInfo('openai/gpt-oss-20b', 'GPT-OSS 20B', 'Groq', false, 'Smaller and faster'),
   ModelInfo('cognitivecomputations/dolphin-mistral-24b-venice-edition', 'Venice Uncensored', 'OpenRouter', true,
-      'Paid: OpenRouter credit lagbe. Kom restricted'),
+      'Paid: needs OpenRouter credit. Less restricted'),
 ];
 List<ModelInfo> freeModels = [];
 ModelInfo modelById(String id) {
@@ -51,18 +60,8 @@ ModelInfo modelById(String id) {
   return ModelInfo(id, id.split('/').last.replaceAll(':free', ''), 'OpenRouter Free', false, '');
 }
 
-const personas = <String, String>{
-  'Bondhu':
-      'Tumi user-er ekjon close bondhu. Natural, casual ar mojar vabe kotha bolo, robot-er moto formal na. Boro lekha, heading ba bullet point use korbe na jotokkhon na dorkar hoy. User jei bhashay (Bangla, Banglish ba English) likhbe sei bhashay-i uttor dao. Reply chhoto ar manusher moto rakho.',
-  'Teacher':
-      'Tumi ekjon dhoirjoshil shikkhok. Jinis step by step, sohoj bhashay, example diye bojhao. User jei bhashay likhbe sei bhashay-i uttor dao.',
-  'Story writer':
-      'Tumi ekjon creative story writer. User-er idea niye bibid, jibonto ar sundor golpo likho. User-er bhashay-i likho.',
-  'Coder':
-      'You are an expert programmer. Give correct, concise code with short explanations. Use code blocks. Reply in the language the user writes.',
-  'Normal':
-      'You are a helpful assistant. Reply in the same language the user writes (Bangla, Banglish or English).',
-};
+const defaultSystem =
+    'You are a helpful, friendly assistant. Reply in the same language the user writes (English, Bangla or Banglish). Keep answers natural and concise unless the user asks for detail.';
 
 const quickActions = <String, String>{
   'Continue': 'Continue from where you stopped.',
@@ -74,6 +73,17 @@ const quickActions = <String, String>{
   'Translate': 'Translate your last response to Bangla. If it is already Bangla, translate it to English.',
 };
 
+class Project {
+  String id, name, instructions;
+  Project({required this.id, required this.name, this.instructions = ''});
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'instructions': instructions};
+  factory Project.fromJson(Map j) => Project(
+        id: j['id'] as String,
+        name: (j['name'] ?? 'Project') as String,
+        instructions: (j['instructions'] ?? '') as String,
+      );
+}
+
 class AppSettings {
   static ThemeMode theme = ThemeMode.system;
   static String model = modelList.first.id;
@@ -82,6 +92,7 @@ class AppSettings {
   static String custom = '';
   static String instructions = '';
   static List<String> memory = [];
+  static List<Project> projects = [];
   static bool memoryOn = true;
   static int profileUpdated = 0;
   static final themeNotifier = ValueNotifier<ThemeMode>(ThemeMode.system);
@@ -96,6 +107,9 @@ class AppSettings {
     instructions = p.getString('instr') ?? '';
     memory = p.getStringList('memory') ?? [];
     memoryOn = p.getBool('memoryOn') ?? true;
+    try {
+      projects = (jsonDecode(p.getString('projects') ?? '[]') as List).map((e) => Project.fromJson(e as Map)).toList();
+    } catch (_) {}
     profileUpdated = p.getInt('profUpd') ?? 0;
     themeNotifier.value = theme;
   }
@@ -110,6 +124,7 @@ class AppSettings {
     await p.setString('instr', instructions);
     await p.setStringList('memory', memory);
     await p.setBool('memoryOn', memoryOn);
+    await p.setString('projects', jsonEncode(projects.map((e) => e.toJson()).toList()));
     await p.setInt('profUpd', profileUpdated);
   }
 }
@@ -127,7 +142,7 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
         valueListenable: AppSettings.themeNotifier,
         builder: (_, mode, __) => MaterialApp(
-          title: 'My AI Chat',
+          title: appName,
           debugShowCheckedModeBanner: false,
           themeMode: mode,
           theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFF3D7A6E), brightness: Brightness.light),
@@ -137,7 +152,7 @@ class MyApp extends StatelessWidget {
       );
 }
 
-// ---------------- Auto update (GitHub Releases) ----------------
+// ---------------- Auto update (GitHub Releases, no API rate limits) ----------------
 class Updater {
   static void _toast(BuildContext c, String t) {
     if (!c.mounted) return;
@@ -145,50 +160,45 @@ class Updater {
   }
 
   static Future<void> check(BuildContext context, {bool manual = false}) async {
+    final client = http.Client();
     try {
       final info = await PackageInfo.fromPlatform();
       final cur = int.tryParse(info.buildNumber) ?? 0;
-      final r = await http
-          .get(
-            Uri.parse('https://api.github.com/repos/$updateRepo/releases/latest'),
-            headers: {'Accept': 'application/vnd.github+json'},
-          )
-          .timeout(const Duration(seconds: 15));
-      if (r.statusCode != 200) {
-        if (manual) _toast(context, 'Update check failed (${r.statusCode}). Repo public ache to?');
+      // github.com/<repo>/releases/latest redirects to .../releases/tag/build-N (no API, no rate limit)
+      final req = http.Request('GET', Uri.parse('https://github.com/$updateRepo/releases/latest'))
+        ..followRedirects = false;
+      final res = await client.send(req).timeout(const Duration(seconds: 15));
+      await res.stream.drain();
+      final loc = res.headers['location'] ?? '';
+      final m = RegExp(r'/tag/build-(\d+)').firstMatch(loc);
+      if (m == null) {
+        if (manual) _toast(context, 'Could not find a release yet (HTTP ${res.statusCode}).');
         return;
       }
-      final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map;
-      final tag = (j['tag_name'] ?? '').toString();
-      final latest = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-      String? apkUrl;
-      for (final a in (j['assets'] as List? ?? [])) {
-        final name = (a['name'] ?? '').toString();
-        if (name.endsWith('.apk')) {
-          apkUrl = a['browser_download_url']?.toString();
-          break;
-        }
-      }
-      if (latest <= cur || apkUrl == null) {
-        if (manual) _toast(context, 'Apni latest version-e achen (build $cur)');
+      final latest = int.parse(m.group(1)!);
+      if (latest <= cur) {
+        if (manual) _toast(context, "You're up to date (build $cur)");
         return;
       }
-      final notes = (j['body'] ?? '').toString().trim();
       if (!context.mounted) return;
       final go = await showDialog<bool>(
         context: context,
         builder: (_) => AlertDialog(
-          title: const Text('Notun update ache'),
-          content: Text('Build $cur → $latest${notes.isEmpty ? '' : '\n\n$notes'}'),
+          title: const Text('Update available'),
+          content: Text('A new version is ready.\nBuild $cur → $latest'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Pore')),
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Later')),
             FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Update')),
           ],
         ),
       );
-      if (go == true && context.mounted) await _download(context, apkUrl);
+      if (go == true && context.mounted) {
+        await _download(context, 'https://github.com/$updateRepo/releases/download/build-$latest/my-chat.apk');
+      }
     } catch (e) {
-      if (manual) _toast(context, 'Update check error: $e');
+      if (manual) _toast(context, 'Update check failed: $e');
+    } finally {
+      client.close();
     }
   }
 
@@ -198,7 +208,7 @@ class Updater {
       context: context,
       barrierDismissible: false,
       builder: (_) => AlertDialog(
-        title: const Text('Download hocche...'),
+        title: const Text('Downloading...'),
         content: ValueListenableBuilder<double?>(
           valueListenable: progress,
           builder: (_, v, __) => Column(
@@ -217,6 +227,7 @@ class Updater {
       final file = File('${dir.path}/update.apk');
       final client = http.Client();
       final res = await client.send(http.Request('GET', Uri.parse(apkUrl)));
+      if (res.statusCode != 200) throw 'HTTP ${res.statusCode}';
       final total = res.contentLength ?? 0;
       var got = 0;
       final sink = file.openWrite();
@@ -230,12 +241,448 @@ class Updater {
       if (context.mounted) Navigator.pop(context);
       final result = await OpenFilex.open(file.path, type: 'application/vnd.android.package-archive');
       if (result.type != ResultType.done && context.mounted) {
-        _toast(context, 'Install permission din, tarpor abar Update chapun. (${result.message})');
+        _toast(context, 'Allow installing apps for ${appName}, then tap Update again. (${result.message})');
       }
     } catch (e) {
       if (context.mounted) Navigator.pop(context);
       _toast(context, 'Download error: $e');
     }
+  }
+}
+
+// ---------------- Library storage (images + files) ----------------
+class Lib {
+  static Future<List<Map<String, dynamic>>> load() async {
+    final p = await SharedPreferences.getInstance();
+    try {
+      return (jsonDecode(p.getString('library') ?? '[]') as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> _write(List<Map<String, dynamic>> l) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('library', jsonEncode(l));
+  }
+
+  static Future<Map<String, String>> addBytes(Uint8List bytes,
+      {required String kind, required String source, required String name}) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final d = Directory('${dir.path}/library');
+    if (!await d.exists()) await d.create(recursive: true);
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final f = File('${d.path}/${ts}_$safe');
+    await f.writeAsBytes(bytes);
+    final list = await load();
+    list.insert(0, {'kind': kind, 'source': source, 'path': f.path, 'name': name, 'ts': ts});
+    await _write(list);
+    return {'kind': kind, 'path': f.path, 'name': name};
+  }
+
+  static Future<void> remove(String path) async {
+    try {
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+    final list = await load();
+    list.removeWhere((e) => e['path'] == path);
+    await _write(list);
+  }
+}
+
+// ---------------- File reading / creating ----------------
+final Map<String, String> _textCache = {};
+
+Future<String> extractText(String path) async {
+  if (_textCache.containsKey(path)) return _textCache[path]!;
+  String out;
+  try {
+    final lower = path.toLowerCase();
+    final bytes = await File(path).readAsBytes();
+    if (lower.endsWith('.pdf')) {
+      final doc = sf.PdfDocument(inputBytes: bytes);
+      out = sf.PdfTextExtractor(doc).extractText();
+      doc.dispose();
+      if (out.trim().isEmpty) {
+        out = '[No text found in this PDF. It may be scanned. Send its pages as photos instead.]';
+      }
+    } else if (lower.endsWith('.docx')) {
+      final z = ZipDecoder().decodeBytes(bytes);
+      var xml = '';
+      for (final f in z.files) {
+        if (f.name == 'word/document.xml') xml = utf8.decode(f.content as List<int>, allowMalformed: true);
+      }
+      out = xml
+          .replaceAll('</w:p>', '\n')
+          .replaceAll('<w:tab/>', '\t')
+          .replaceAll(RegExp(r'<[^>]+>'), '')
+          .replaceAll('&amp;', '&')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>')
+          .replaceAll('&quot;', '"')
+          .replaceAll('&apos;', "'");
+    } else {
+      out = utf8.decode(bytes, allowMalformed: true);
+    }
+  } catch (e) {
+    out = '[Could not read file: $e]';
+  }
+  if (out.length > 20000) out = '${out.substring(0, 20000)}\n[...truncated]';
+  _textCache[path] = out;
+  return out;
+}
+
+String _x(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+String _runs(String line, {bool bold = false, int? size, bool mono = false}) {
+  final parts = line.split('**');
+  final b = StringBuffer();
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i].isEmpty) continue;
+    final isB = bold || i.isOdd;
+    b.write('<w:r><w:rPr>'
+        '${mono ? '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>' : ''}'
+        '${isB ? '<w:b/>' : ''}'
+        '${size != null ? '<w:sz w:val="$size"/>' : ''}'
+        '</w:rPr><w:t xml:space="preserve">${_x(parts[i])}</w:t></w:r>');
+  }
+  return b.toString();
+}
+
+Uint8List buildDocx(String text) {
+  final body = StringBuffer();
+  var code = false;
+  for (final raw in text.split('\n')) {
+    final line = raw.trimRight();
+    if (line.trimLeft().startsWith('```')) {
+      code = !code;
+      continue;
+    }
+    if (code) {
+      body.write('<w:p>${_runs(line, mono: true)}</w:p>');
+      continue;
+    }
+    final h = RegExp(r'^(#{1,3})\s+(.*)$').firstMatch(line);
+    if (h != null) {
+      final sz = [0, 36, 30, 26][h.group(1)!.length];
+      body.write('<w:p>${_runs(h.group(2)!, bold: true, size: sz)}</w:p>');
+      continue;
+    }
+    final bl = RegExp(r'^\s*[-*]\s+(.*)$').firstMatch(line);
+    body.write('<w:p>${_runs(bl != null ? '• ${bl.group(1)}' : line)}</w:p>');
+  }
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  final doc = '$head<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$body'
+      '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>';
+  const ct = '$head<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      '<Default Extension="xml" ContentType="application/xml"/>'
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+  const rels = '$head<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+  final a = Archive();
+  void add(String n, String c) {
+    final b = utf8.encode(c);
+    a.addFile(ArchiveFile(n, b.length, b));
+  }
+
+  add('[Content_Types].xml', ct);
+  add('_rels/.rels', rels);
+  add('word/document.xml', doc);
+  final out = ZipEncoder().encode(a);
+  return Uint8List.fromList(out as List<int>);
+}
+
+Future<Map<String, String>> createExport(String fmt, String text, String title) async {
+  final base = title.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '_');
+  final stem = base.isEmpty ? 'reply' : (base.length > 24 ? base.substring(0, 24) : base);
+  late Uint8List bytes;
+  if (fmt == 'txt') {
+    bytes = Uint8List.fromList(utf8.encode(text));
+  } else if (fmt == 'docx') {
+    bytes = buildDocx(text);
+  } else {
+    final html = '<!doctype html><html><head><meta charset="utf-8"><style>'
+        'body{font-family:sans-serif;font-size:12pt;line-height:1.5}'
+        'pre{background:#f3f3f3;padding:8px;white-space:pre-wrap}code{font-family:monospace}'
+        'table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px}'
+        '</style></head><body>${md.markdownToHtml(text, extensionSet: md.ExtensionSet.gitHubFlavored)}</body></html>';
+    bytes = await Printing.convertHtml(html: html, format: PdfPageFormat.a4);
+  }
+  return Lib.addBytes(bytes, kind: 'file', source: 'created', name: '$stem.$fmt');
+}
+
+// ---------------- Pages ----------------
+void viewImage(BuildContext context, String path) {
+  Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(),
+        body: Center(
+          child: File(path).existsSync()
+              ? InteractiveViewer(child: Image.file(File(path)))
+              : const Text('This image is not available on this device'),
+        ),
+      ),
+    ),
+  );
+}
+
+class LibraryPage extends StatefulWidget {
+  const LibraryPage({super.key});
+  @override
+  State<LibraryPage> createState() => _LibraryPageState();
+}
+
+class _LibraryPageState extends State<LibraryPage> {
+  List<Map<String, dynamic>> items = [];
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final l = await Lib.load();
+    if (mounted) setState(() => items = l);
+  }
+
+  Future<void> _delete(Map<String, dynamic> e) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Delete from Library?'),
+        content: Text(e['name'].toString()),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await Lib.remove(e['path'] as String);
+      await _reload();
+    }
+  }
+
+  String _date(int ts) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ts);
+    return '${d.day}/${d.month}/${d.year}';
+  }
+
+  Widget _empty(String t) => Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(t, textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey))));
+
+  @override
+  Widget build(BuildContext context) {
+    final images = items.where((e) => e['kind'] == 'image').toList();
+    final files = items.where((e) => e['kind'] == 'file').toList();
+    Widget fileSection(String title, String source) {
+      final l = files.where((e) => e['source'] == source).toList();
+      if (l.isEmpty) return const SizedBox.shrink();
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text(title, style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600)),
+        ),
+        ...l.map((e) => ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: Text(e['name'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(_date(e['ts'] as int)),
+              onTap: () => OpenFilex.open(e['path'] as String),
+              trailing: IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _delete(e)),
+            )),
+      ]);
+    }
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Library'),
+          bottom: const TabBar(tabs: [Tab(text: 'Images'), Tab(text: 'Files')]),
+        ),
+        body: TabBarView(children: [
+          images.isEmpty
+              ? _empty('No images yet.\nPhotos you add to chats appear here.')
+              : GridView.builder(
+                  padding: const EdgeInsets.all(8),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3, crossAxisSpacing: 6, mainAxisSpacing: 6),
+                  itemCount: images.length,
+                  itemBuilder: (_, i) {
+                    final e = images[i];
+                    return GestureDetector(
+                      onTap: () => viewImage(context, e['path'] as String),
+                      onLongPress: () => _delete(e),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.file(File(e['path'] as String), fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(color: Colors.black12, child: const Icon(Icons.broken_image))),
+                      ),
+                    );
+                  },
+                ),
+          files.isEmpty
+              ? _empty('No files yet.\nFiles you attach or create (PDF, DOCX, TXT) appear here.')
+              : ListView(children: [fileSection('Uploaded', 'uploaded'), fileSection('Created', 'created')]),
+        ]),
+      ),
+    );
+  }
+}
+
+class SearchPage extends StatefulWidget {
+  final List<Chat> chats;
+  final void Function(Chat) onOpen;
+  const SearchPage({super.key, required this.chats, required this.onOpen});
+  @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  String q = '';
+  @override
+  Widget build(BuildContext context) {
+    final ql = q.toLowerCase();
+    final list = widget.chats
+        .where((c) => ql.isEmpty || c.title.toLowerCase().contains(ql) || c.msgs.any((m) => m.content.toLowerCase().contains(ql)))
+        .toList()
+      ..sort((a, b) => b.updated.compareTo(a.updated));
+    return Scaffold(
+      appBar: AppBar(
+        title: TextField(
+          autofocus: true,
+          onChanged: (v) => setState(() => q = v),
+          decoration: const InputDecoration(hintText: 'Search chats', border: InputBorder.none),
+        ),
+      ),
+      body: list.isEmpty
+          ? const Center(child: Text('No results', style: TextStyle(color: Colors.grey)))
+          : ListView(
+              children: list.map((c) {
+                String snippet = '';
+                if (ql.isNotEmpty) {
+                  for (final m in c.msgs) {
+                    final i = m.content.toLowerCase().indexOf(ql);
+                    if (i >= 0) {
+                      final s = i > 20 ? i - 20 : 0;
+                      snippet = m.content.substring(s, (s + 70) > m.content.length ? m.content.length : s + 70).replaceAll('\n', ' ');
+                      break;
+                    }
+                  }
+                }
+                return ListTile(
+                  title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: snippet.isEmpty ? null : Text(snippet, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onTap: () {
+                    widget.onOpen(c);
+                    Navigator.pop(context);
+                  },
+                );
+              }).toList(),
+            ),
+    );
+  }
+}
+
+class _GridPainter extends CustomPainter {
+  final Color color;
+  _GridPainter(this.color);
+  @override
+  void paint(Canvas canvas, Size size) {
+    final horizon = size.height * 0.40;
+    final cx = size.width / 2;
+    final depth = size.height * 0.20;
+    for (var i = -14; i <= 14; i++) {
+      final paint = Paint()
+        ..color = color.withAlpha((38 - i.abs() * 2).clamp(6, 38))
+        ..strokeWidth = 1;
+      canvas.drawLine(Offset(cx, horizon), Offset(cx + i * size.width / 7, horizon + depth), paint);
+    }
+    for (var k = 0; k <= 12; k++) {
+      final t = k / 12;
+      final y = horizon + depth * t * t;
+      final paint = Paint()
+        ..color = color.withAlpha((40 * (1 - t * 0.7)).toInt())
+        ..strokeWidth = 1;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GridPainter old) => old.color != color;
+}
+
+class LoginPage extends StatelessWidget {
+  final VoidCallback onGoogle;
+  final VoidCallback onSkip;
+  const LoginPage({super.key, required this.onGoogle, required this.onSkip});
+
+  Widget _pill(BuildContext context, Widget icon, String label, VoidCallback f, {bool subtle = false}) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: subtle ? Colors.transparent : cs.surfaceContainerHigh,
+      shape: const StadiumBorder(),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: f,
+        child: SizedBox(
+          height: 58,
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            icon,
+            const SizedBox(width: 12),
+            Text(label, style: TextStyle(fontSize: 17, color: subtle ? cs.onSurfaceVariant : cs.onSurface)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: Stack(children: [
+        Positioned.fill(child: CustomPaint(painter: _GridPainter(cs.onSurface))),
+        SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Column(children: [
+                  const Spacer(flex: 3),
+                  const Text(appName, style: TextStyle(fontSize: 68, fontWeight: FontWeight.w700, letterSpacing: -2)),
+                  const Spacer(flex: 4),
+                  const Text('Welcome to $appName.', style: TextStyle(fontSize: 21)),
+                  const SizedBox(height: 12),
+                  Text('Your free AI chat in Bangla and English.\nSign in to keep your chats in sync.',
+                      textAlign: TextAlign.center, style: TextStyle(fontSize: 15, color: cs.onSurfaceVariant)),
+                  const Spacer(flex: 2),
+                  _pill(
+                    context,
+                    const Text('G', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF4285F4))),
+                    'Continue with Google',
+                    onGoogle,
+                  ),
+                  const SizedBox(height: 12),
+                  _pill(context, const Icon(Icons.arrow_forward, size: 20), 'Continue without account', onSkip, subtle: true),
+                  const Spacer(flex: 2),
+                  Text('Your chats are stored securely in your account.',
+                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                  const SizedBox(height: 24),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
   }
 }
 
@@ -246,12 +693,19 @@ class Msg {
   bool error;
   int rating;
   String via;
-  Msg(this.role, this.content, {int? ts, this.error = false, this.rating = 0, this.via = ''})
-      : ts = ts ?? DateTime.now().millisecondsSinceEpoch;
+  List<Map<String, String>> atts;
+  Msg(this.role, this.content,
+      {int? ts, this.error = false, this.rating = 0, this.via = '', List<Map<String, String>>? atts})
+      : ts = ts ?? DateTime.now().millisecondsSinceEpoch,
+        atts = atts ?? [];
   Map<String, dynamic> toJson() =>
-      {'role': role, 'content': content, 'ts': ts, 'error': error, 'rating': rating, 'via': via};
+      {'role': role, 'content': content, 'ts': ts, 'error': error, 'rating': rating, 'via': via, 'atts': atts};
   factory Msg.fromJson(Map j) => Msg(j['role'] as String, j['content'] as String,
-      ts: j['ts'] as int?, error: (j['error'] ?? false) as bool, rating: (j['rating'] ?? 0) as int, via: (j['via'] ?? '') as String);
+      ts: j['ts'] as int?,
+      error: (j['error'] ?? false) as bool,
+      rating: (j['rating'] ?? 0) as int,
+      via: (j['via'] ?? '') as String,
+      atts: ((j['atts'] ?? []) as List).map((e) => Map<String, String>.from(e as Map)).toList());
 }
 
 class Chat {
@@ -259,6 +713,7 @@ class Chat {
   List<Msg> msgs;
   int updated;
   bool pinned, archived;
+  String? projectId;
   Chat({
     required this.id,
     this.title = 'New chat',
@@ -268,6 +723,7 @@ class Chat {
     int? updated,
     this.pinned = false,
     this.archived = false,
+    this.projectId,
   })  : msgs = msgs ?? [],
         updated = updated ?? DateTime.now().millisecondsSinceEpoch;
 
@@ -279,6 +735,7 @@ class Chat {
         'updated': updated,
         'pinned': pinned,
         'archived': archived,
+        'projectId': projectId,
         'msgs': msgs.map((m) => m.toJson()).toList(),
       };
 
@@ -290,6 +747,7 @@ class Chat {
         updated: j['updated'] as int?,
         pinned: (j['pinned'] ?? false) as bool,
         archived: (j['archived'] ?? false) as bool,
+        projectId: j['projectId'] as String?,
         msgs: ((j['msgs'] ?? []) as List).map((e) => Msg.fromJson(e as Map)).toList(),
       );
 }
@@ -389,6 +847,7 @@ class _ChatPageState extends State<ChatPage> {
   StreamSubscription? _authSub;
   Timer? _syncTimer;
   bool _syncing = false;
+  bool _guest = false;
   String _lastSync = '';
 
   @override
@@ -413,6 +872,511 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  // ---------- projects ----------
+  Future<String?> _prompt(String title, String initial, {String hint = '', int lines = 1}) async {
+    final t = TextEditingController(text: initial);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: t,
+          autofocus: true,
+          minLines: 1,
+          maxLines: lines,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    return ok == true ? t.text.trim() : null;
+  }
+
+  Future<void> _projectsChanged() async {
+    AppSettings.profileUpdated = DateTime.now().millisecondsSinceEpoch;
+    await AppSettings.save();
+    _scheduleSync();
+  }
+
+  Future<void> _newProject() async {
+    final name = await _prompt('New project', '', hint: 'Project name');
+    if (name == null || name.isEmpty) return;
+    setState(() => AppSettings.projects.add(Project(id: DateTime.now().microsecondsSinceEpoch.toString(), name: name)));
+    await _projectsChanged();
+  }
+
+  void _moveToProject(Chat x) {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(shrinkWrap: true, children: [
+          ListTile(
+            leading: const Icon(Icons.chat_bubble_outline),
+            title: const Text('No project'),
+            selected: x.projectId == null,
+            onTap: () {
+              setState(() {
+                x.projectId = null;
+                x.updated = DateTime.now().millisecondsSinceEpoch;
+              });
+              _save();
+              Navigator.pop(ctx);
+            },
+          ),
+          if (AppSettings.projects.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Create a project first (+ next to Projects).', style: TextStyle(color: Colors.grey)),
+            ),
+          for (final p in AppSettings.projects)
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(p.name),
+              selected: x.projectId == p.id,
+              onTap: () {
+                setState(() {
+                  x.projectId = p.id;
+                  x.updated = DateTime.now().millisecondsSinceEpoch;
+                });
+                _save();
+                Navigator.pop(ctx);
+              },
+            ),
+        ]),
+      ),
+    );
+  }
+
+  void _openProject(Project p) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(builder: (ctx, setS) {
+          final list = chats.where((x) => x.projectId == p.id && !x.archived).toList()
+            ..sort((a, b) => b.updated.compareTo(a.updated));
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(p.name),
+              actions: [
+                PopupMenuButton<String>(
+                  onSelected: (v) async {
+                    if (v == 'rename') {
+                      final n = await _prompt('Rename project', p.name);
+                      if (n != null && n.isNotEmpty) {
+                        p.name = n;
+                        await _projectsChanged();
+                        setState(() {});
+                        setS(() {});
+                      }
+                    }
+                    if (v == 'delete') {
+                      if (await _confirm('Delete project?', 'Chats are kept, but removed from this project.')) {
+                        for (final x in chats.where((x) => x.projectId == p.id)) {
+                          x.projectId = null;
+                        }
+                        setState(() => AppSettings.projects.remove(p));
+                        await _projectsChanged();
+                        await _save();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      }
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'rename', child: Text('Rename')),
+                    PopupMenuItem(value: 'delete', child: Text('Delete project')),
+                  ],
+                ),
+              ],
+            ),
+            body: ListView(padding: const EdgeInsets.all(16), children: [
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.tune),
+                  title: const Text('Project instructions'),
+                  subtitle: Text(
+                    p.instructions.isEmpty ? 'Tap to add instructions used in every chat of this project' : p.instructions,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () async {
+                    final t = await _prompt('Project instructions', p.instructions,
+                        hint: 'e.g. Always answer as a Flutter expert', lines: 6);
+                    if (t != null) {
+                      p.instructions = t;
+                      await _projectsChanged();
+                      setS(() {});
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () {
+                  final n = _newChat()..projectId = p.id;
+                  setState(() {
+                    chats.insert(0, n);
+                    current = n;
+                  });
+                  _save();
+                  Navigator.popUntil(ctx, (r) => r.isFirst);
+                },
+                icon: const Icon(Icons.add),
+                label: const Text('New chat in project'),
+              ),
+              const SizedBox(height: 12),
+              if (list.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: Text('No chats in this project yet', style: TextStyle(color: Colors.grey))),
+                ),
+              ...list.map((x) => ListTile(
+                    leading: const Icon(Icons.chat_bubble_outline, size: 20),
+                    title: Text(x.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(_group(x.updated)),
+                    onTap: () {
+                      setState(() {
+                        current = x;
+                        _stick = true;
+                      });
+                      Navigator.popUntil(ctx, (r) => r.isFirst);
+                      _scrollDown(force: true);
+                    },
+                  )),
+            ]),
+          );
+        }),
+      ),
+    );
+  }
+
+  // ---------- pages ----------
+  void _openSearch() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SearchPage(
+          chats: chats.where((x) => !x.archived).toList(),
+          onOpen: (x) {
+            setState(() {
+              current = x;
+              _stick = true;
+            });
+            _scrollDown(force: true);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openArchived() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => StatefulBuilder(builder: (ctx, setS) {
+          final list = chats.where((x) => x.archived).toList()..sort((a, b) => b.updated.compareTo(a.updated));
+          return Scaffold(
+            appBar: AppBar(title: const Text('Archived chats')),
+            body: list.isEmpty
+                ? const Center(child: Text('No archived chats', style: TextStyle(color: Colors.grey)))
+                : ListView(
+                    children: list
+                        .map((x) => ListTile(
+                              title: Text(x.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(modelById(x.model).name),
+                              onTap: () {
+                                setState(() => current = x);
+                                Navigator.popUntil(ctx, (r) => r.isFirst);
+                                _scrollDown(force: true);
+                              },
+                              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                                IconButton(
+                                  icon: const Icon(Icons.unarchive_outlined),
+                                  tooltip: 'Unarchive',
+                                  onPressed: () {
+                                    _archive(x);
+                                    setS(() {});
+                                  },
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline),
+                                  tooltip: 'Delete',
+                                  onPressed: () async {
+                                    await _delete(x);
+                                    setS(() {});
+                                  },
+                                ),
+                              ]),
+                            ))
+                        .toList(),
+                  ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SettingsPage(
+          onClearAll: _clearAll,
+          onExportAll: () => _copy(chats.map(_exportText).join('\n-----\n'), 'All chats copied'),
+          onSignIn: _signIn,
+          onSignOut: _signOut,
+          onSync: () => syncNow(manual: true),
+          onProfileChanged: _scheduleSync,
+          onCheckUpdate: () => Updater.check(context, manual: true),
+          onOpenArchived: _openArchived,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Widget _drawer(Chat c) {
+    final cs = Theme.of(context).colorScheme;
+    return Drawer(
+      child: SafeArea(
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+            child: Row(children: [
+              Icon(Icons.auto_awesome, color: cs.primary),
+              const SizedBox(width: 10),
+              const Text(appName, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            ]),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Library'),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const LibraryPage()));
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
+            child: Row(children: [
+              const Text('Projects', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              IconButton(icon: const Icon(Icons.add, size: 20), tooltip: 'New project', onPressed: _newProject),
+            ]),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 190),
+            child: ListView(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              children: AppSettings.projects.isEmpty
+                  ? [
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Text('No projects yet', style: TextStyle(color: Colors.grey, fontSize: 13)),
+                      )
+                    ]
+                  : AppSettings.projects
+                      .map((p) => ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.folder_outlined, size: 20),
+                            title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            onTap: () {
+                              Navigator.pop(context);
+                              _openProject(p);
+                            },
+                          ))
+                      .toList(),
+            ),
+          ),
+          const Divider(height: 1, thickness: 1),
+          Expanded(child: ListView(children: _chatTiles())),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+            child: Row(children: [
+              IconButton(
+                icon: const Icon(Icons.settings_outlined),
+                tooltip: 'Settings',
+                onPressed: () {
+                  Navigator.pop(context);
+                  _openSettings();
+                },
+              ),
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _openSearch();
+                  },
+                  child: Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(color: cs.surfaceContainerHigh, borderRadius: BorderRadius.circular(20)),
+                    child: Row(children: [
+                      Icon(Icons.search, size: 18, color: cs.onSurfaceVariant),
+                      const SizedBox(width: 8),
+                      Text('Search', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 14)),
+                    ]),
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.edit_square),
+                tooltip: 'New chat',
+                onPressed: () {
+                  Navigator.pop(context);
+                  _newChatTap();
+                },
+              ),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  // ---------- attachments ----------
+  final List<Map<String, String>> pending = [];
+
+  void _attachMenu() {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.photo_outlined),
+            title: const Text('Photo library'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _pickImage(ImageSource.gallery);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_camera_outlined),
+            title: const Text('Camera'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _pickImage(ImageSource.camera);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.attach_file),
+            title: const Text('File (PDF, DOCX, TXT...)'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _pickFile();
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _pickImage(ImageSource src) async {
+    if (pending.where((a) => a['kind'] == 'image').length >= 4) {
+      _toast('Up to 4 images per message');
+      return;
+    }
+    try {
+      final x = await ImagePicker().pickImage(source: src, maxWidth: 1280, maxHeight: 1280, imageQuality: 80);
+      if (x == null) return;
+      final a = await Lib.addBytes(await x.readAsBytes(),
+          kind: 'image', source: 'uploaded', name: 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      if (mounted) setState(() => pending.add(a));
+    } catch (e) {
+      _toast('Could not add image: $e');
+    }
+  }
+
+  Future<void> _pickFile() async {
+    if (pending.any((a) => a['kind'] == 'file')) {
+      _toast('One file per message');
+      return;
+    }
+    try {
+      final r = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'xml', 'html', 'css', 'js', 'py', 'dart', 'java', 'kt', 'c', 'cpp', 'yaml', 'yml', 'log'],
+      );
+      final path = r?.files.single.path;
+      if (path == null) return;
+      final a = await Lib.addBytes(await File(path).readAsBytes(),
+          kind: 'file', source: 'uploaded', name: path.split('/').last);
+      if (mounted) setState(() => pending.add(a));
+    } catch (e) {
+      _toast('Could not add file: $e');
+    }
+  }
+
+  Future<dynamic> _apiContent(Msg m, bool withImages) async {
+    if (m.atts.isEmpty) return m.content;
+    var text = m.content;
+    for (final a in m.atts) {
+      if (a['kind'] == 'file') {
+        final t = await extractText(a['path']!);
+        text = '[Attached file: ${a['name']}]\n$t\n\n$text';
+      }
+    }
+    final imgs = m.atts.where((a) => a['kind'] == 'image').toList();
+    if (imgs.isEmpty) return text;
+    if (!withImages) return '$text\n[${imgs.length} image(s) were attached earlier]';
+    final parts = <Map<String, dynamic>>[
+      {'type': 'text', 'text': text.trim().isEmpty ? 'Describe this image.' : text}
+    ];
+    for (final a in imgs) {
+      final f = File(a['path']!);
+      if (await f.exists()) {
+        parts.add({
+          'type': 'image_url',
+          'image_url': {'url': 'data:image/jpeg;base64,${base64Encode(await f.readAsBytes())}'}
+        });
+      }
+    }
+    return parts;
+  }
+
+  Widget _attWrap(Msg m) => Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          children: m.atts.map<Widget>((a) {
+            if (a['kind'] == 'image') {
+              final f = File(a['path']!);
+              return GestureDetector(
+                onTap: () => viewImage(context, a['path']!),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: f.existsSync()
+                      ? Image.file(f, width: 140, height: 140, fit: BoxFit.cover)
+                      : Container(width: 140, height: 140, color: Colors.black12, child: const Icon(Icons.broken_image)),
+                ),
+              );
+            }
+            return Chip(avatar: const Icon(Icons.description, size: 16), label: Text(a['name'] ?? 'file'));
+          }).toList(),
+        ),
+      );
+
+  Future<void> _export(Msg m, String f) async {
+    _toast('Creating ${f.toUpperCase()}...');
+    try {
+      final a = await createExport(f, m.content, current?.title ?? 'reply');
+      _toast('Saved to Library');
+      await OpenFilex.open(a['path']!);
+    } catch (e) {
+      _toast('Export failed: $e');
+    }
+  }
+
   @override
   void dispose() {
     _authSub?.cancel();
@@ -433,8 +1397,10 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _signOut() async {
     await _sb.auth.signOut();
-    if (mounted) setState(() {});
-    _toast('Signed out (chat phone-e thakbe)');
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('guest', false);
+    if (mounted) setState(() => _guest = false);
+    _toast('Signed out');
   }
 
   void _scheduleSync() {
@@ -509,6 +1475,7 @@ class _ChatPageState extends State<ChatPage> {
       if (pr != null && rpu > AppSettings.profileUpdated) {
         AppSettings.instructions = (pr['instructions'] ?? '') as String;
         AppSettings.memory = ((pr['memory'] ?? []) as List).map((e) => e.toString()).toList();
+        AppSettings.projects = ((pr['projects'] ?? []) as List).map((e) => Project.fromJson(e as Map)).toList();
         AppSettings.profileUpdated = rpu;
         await AppSettings.save();
       } else if (AppSettings.profileUpdated > rpu) {
@@ -517,6 +1484,7 @@ class _ChatPageState extends State<ChatPage> {
           'updated_at': AppSettings.profileUpdated,
           'instructions': AppSettings.instructions,
           'memory': AppSettings.memory,
+          'projects': AppSettings.projects.map((e) => e.toJson()).toList(),
         }, onConflict: 'user_id');
       }
 
@@ -572,6 +1540,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
+    _guest = p.getBool('guest') ?? false;
     final raw = p.getString('chats');
     if (raw != null) {
       try {
@@ -597,14 +1566,18 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   String _systemFor(Chat c) {
-    var s = c.persona == 'Custom'
-        ? (AppSettings.custom.isEmpty ? personas['Normal']! : AppSettings.custom)
-        : (personas[c.persona] ?? personas['Normal']!);
+    var s = defaultSystem;
+    if (c.projectId != null) {
+      final pr = AppSettings.projects.where((x) => x.id == c.projectId);
+      if (pr.isNotEmpty && pr.first.instructions.trim().isNotEmpty) {
+        s += '\n\nProject instructions (${pr.first.name}):\n${pr.first.instructions.trim()}';
+      }
+    }
     if (AppSettings.instructions.trim().isNotEmpty) {
-      s += '\n\nUser-er custom instructions:\n${AppSettings.instructions.trim()}';
+      s += '\n\nUser custom instructions:\n${AppSettings.instructions.trim()}';
     }
     if (AppSettings.memoryOn && AppSettings.memory.isNotEmpty) {
-      s += '\n\nUser-er bishoye ja mone rakhte hobe:\n${AppSettings.memory.map((m) => '- $m').join('\n')}';
+      s += '\n\nThings to remember about the user:\n${AppSettings.memory.map((m) => '- $m').join('\n')}';
     }
     return s;
   }
@@ -645,7 +1618,8 @@ class _ChatPageState extends State<ChatPage> {
   // ---------- sending / streaming ----------
   Future<void> send([String? override]) async {
     final text = (override ?? ctrl.text).trim();
-    if (text.isEmpty || busy || current == null) return;
+    final hasAtt = override == null && pending.isNotEmpty;
+    if ((text.isEmpty && !hasAtt) || busy || current == null) return;
     final chat = current!;
     final mm = RegExp(r'^(remember|mone rakho|mone rekho|মনে রাখো|মনে রেখো)\s*[:,\-]?\s*(.+)$',
             caseSensitive: false, dotAll: true)
@@ -658,13 +1632,18 @@ class _ChatPageState extends State<ChatPage> {
         AppSettings.profileUpdated = DateTime.now().millisecondsSinceEpoch;
         await AppSettings.save();
         _scheduleSync();
-        _toast('Memory-te rakha holo');
+        _toast('Saved to memory');
       }
     }
     if (override == null) ctrl.clear();
     setState(() {
-      chat.msgs.add(Msg('user', text));
-      if (chat.msgs.length == 1) chat.title = text.length > 32 ? text.substring(0, 32) : text;
+      final atts = hasAtt ? List<Map<String, String>>.from(pending) : <Map<String, String>>[];
+      pending.clear();
+      chat.msgs.add(Msg('user', text, atts: atts));
+      if (chat.msgs.length == 1) {
+        final tt = text.isEmpty ? (atts.isNotEmpty ? atts.first['name']! : 'New chat') : text;
+        chat.title = tt.length > 32 ? tt.substring(0, 32) : tt;
+      }
       chat.updated = DateTime.now().millisecondsSinceEpoch;
       _stick = true;
     });
@@ -680,10 +1659,15 @@ class _ChatPageState extends State<ChatPage> {
       _stop = false;
     });
     _scrollDown(force: true);
-    final hist = chat.msgs.where((x) => x != m && !x.error && x.content.isNotEmpty).toList();
+    final hist = chat.msgs.where((x) => x != m && !x.error && (x.content.isNotEmpty || x.atts.isNotEmpty)).toList();
     final history = hist.length > 20 ? hist.sublist(hist.length - 20) : hist;
     _client = http.Client();
     try {
+      final lastUserIdx = history.lastIndexWhere((x) => x.role == 'user');
+      final apiMsgs = <Map<String, dynamic>>[];
+      for (var i = 0; i < history.length; i++) {
+        apiMsgs.add({'role': history[i].role, 'content': await _apiContent(history[i], i == lastUserIdx)});
+      }
       final req = http.Request('POST', Uri.parse(url))
         ..headers.addAll(apiHeaders())
         ..body = jsonEncode({
@@ -691,7 +1675,7 @@ class _ChatPageState extends State<ChatPage> {
           'system': _systemFor(chat),
           'temperature': AppSettings.temp,
           'stream': true,
-          'messages': history.map((x) => {'role': x.role, 'content': x.content}).toList(),
+          'messages': apiMsgs,
         });
       final res = await _client!.send(req).timeout(const Duration(seconds: 60));
       final ct = res.headers['content-type'] ?? '';
@@ -723,7 +1707,7 @@ class _ChatPageState extends State<ChatPage> {
     } catch (e) {
       if (!_stop) {
         m.error = true;
-        m.content = m.content.isEmpty ? 'Error: $e' : '${m.content}\n\n[Connection kete geche: $e]';
+        m.content = m.content.isEmpty ? 'Error: $e' : '${m.content}\n\n[Connection lost: $e]';
       }
     } finally {
       _client?.close();
@@ -734,7 +1718,7 @@ class _ChatPageState extends State<ChatPage> {
         chat.msgs.remove(m);
       } else {
         m.error = true;
-        m.content = 'Khali reply ashlo. Retry korun.';
+        m.content = 'Empty reply. Please retry.';
       }
     } else if (m.content.startsWith('Error:')) {
       m.error = true;
@@ -769,7 +1753,7 @@ class _ChatPageState extends State<ChatPage> {
 
   // ---------- chat management ----------
   String _exportText(Chat c) {
-    final b = StringBuffer('# ${c.title}\nModel: ${modelById(c.model).name} | Mode: ${c.persona}\n\n');
+    final b = StringBuffer('# ${c.title}\nModel: ${modelById(c.model).name} \n\n');
     for (final m in c.msgs) {
       b.writeln('${m.role == 'user' ? 'You' : 'AI'}:\n${m.content}\n');
     }
@@ -807,7 +1791,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _delete(Chat c) async {
-    if (!await _confirm('Delete chat?', '"${c.title}" permanently muche jabe.')) return;
+    if (!await _confirm('Delete chat?', 'This chat will be permanently deleted.')) return;
     await _tomb([c.id]);
     setState(() {
       chats.remove(c);
@@ -851,31 +1835,6 @@ class _ChatPageState extends State<ChatPage> {
     if (diff == 1) return 'Yesterday';
     if (diff <= 7) return 'Previous 7 Days';
     return 'Older';
-  }
-
-  Future<bool> _editCustom() async {
-    final t = TextEditingController(text: AppSettings.custom);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Custom mode'),
-        content: TextField(
-          controller: t,
-          maxLines: 6,
-          decoration: const InputDecoration(hintText: 'AI ke ki hisebe kotha bolte bolben likhun...'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
-        ],
-      ),
-    );
-    if (ok == true) {
-      AppSettings.custom = t.text.trim();
-      await AppSettings.save();
-      return true;
-    }
-    return false;
   }
 
   Widget _badge(bool paid) => Container(
@@ -976,12 +1935,14 @@ class _ChatPageState extends State<ChatPage> {
             }
             if (v == 'rename') _rename(x);
             if (v == 'archive') _archive(x);
+            if (v == 'move') _moveToProject(x);
             if (v == 'export') _copy(_exportText(x), 'Conversation copied');
             if (v == 'delete') _delete(x);
           },
           itemBuilder: (_) => [
             PopupMenuItem(value: 'pin', child: Text(x.pinned ? 'Unpin' : 'Pin')),
             const PopupMenuItem(value: 'rename', child: Text('Rename')),
+            const PopupMenuItem(value: 'move', child: Text('Move to project')),
             PopupMenuItem(value: 'archive', child: Text(x.archived ? 'Unarchive' : 'Archive')),
             const PopupMenuItem(value: 'export', child: Text('Export (copy)')),
             const PopupMenuItem(value: 'delete', child: Text('Delete')),
@@ -993,7 +1954,7 @@ class _ChatPageState extends State<ChatPage> {
     final q = query.toLowerCase();
     final list = chats
         .where((c) =>
-            c.archived == showArchived &&
+            !c.archived && c.projectId == null &&
             (q.isEmpty || c.title.toLowerCase().contains(q) || c.msgs.any((m) => m.content.toLowerCase().contains(q))))
         .toList()
       ..sort((a, b) => b.updated.compareTo(a.updated));
@@ -1012,7 +1973,7 @@ class _ChatPageState extends State<ChatPage> {
       }
       out.add(_tile(c));
     }
-    if (out.isEmpty) out.add(const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('Kono chat nai'))));
+    if (out.isEmpty) out.add(const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('No chats yet'))));
     return out;
   }
 
@@ -1037,7 +1998,8 @@ class _ChatPageState extends State<ChatPage> {
       return Align(
         alignment: Alignment.centerRight,
         child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Container(
+          if (m.atts.isNotEmpty) _attWrap(m),
+          if (m.content.isNotEmpty) Container(
             margin: const EdgeInsets.only(top: 10),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
@@ -1074,10 +2036,20 @@ class _ChatPageState extends State<ChatPage> {
         if (!streaming)
           Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
             Text(time, style: small),
-            if (m.via.isNotEmpty && c.model == 'auto') Text('  ·  via ${modelById(m.via).name}', style: small),
+            if (m.via.isNotEmpty && m.via != c.model) Text('  ·  via ${modelById(m.via).name}', style: small),
             if (m.error && last) TextButton.icon(onPressed: () => _regen(c), icon: const Icon(Icons.refresh, size: 16), label: const Text('Retry')),
             if (!m.error) ...[
               _iconBtn(Icons.copy, 'Copy response', () => _copy(m.content, 'Response copied')),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.download_outlined, size: 17),
+                tooltip: 'Export as file',
+                onSelected: (f) => _export(m, f),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'pdf', child: Text('PDF')),
+                  PopupMenuItem(value: 'docx', child: Text('Word (DOCX)')),
+                  PopupMenuItem(value: 'txt', child: Text('Text (TXT)')),
+                ],
+              ),
               _iconBtn(m.rating == 1 ? Icons.thumb_up : Icons.thumb_up_outlined, 'Like', () {
                 setState(() => m.rating = m.rating == 1 ? 0 : 1);
                 _save();
@@ -1101,14 +2073,14 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _welcome() {
-    const ideas = ['Ekta chhoto golpo likho', 'Python-e simple calculator banao', 'Bangla-te ekta email likhe dao', 'AI ki, sohoj bhashay bojhao'];
+    const ideas = ['Write a short story', 'Build a simple calculator in Python', 'Draft a polite email in Bangla', 'Explain AI in simple words'];
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.auto_awesome, size: 40, color: Theme.of(context).colorScheme.primary),
           const SizedBox(height: 12),
-          const Text('Ki jante chan?', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+          const Text('What can I help with?', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
           const SizedBox(height: 20),
           Wrap(
             spacing: 8,
@@ -1136,6 +2108,47 @@ class _ChatPageState extends State<ChatPage> {
             border: Border.all(color: focus.hasFocus ? cs.primary : cs.outlineVariant, width: focus.hasFocus ? 1.5 : 1),
           ),
           child: Column(children: [
+            if (pending.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6, top: 4),
+                child: SizedBox(
+                  height: 68,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: pending
+                        .map((a) => Padding(
+                              padding: const EdgeInsets.only(right: 10, top: 4),
+                              child: Stack(clipBehavior: Clip.none, children: [
+                                a['kind'] == 'image'
+                                    ? ClipRRect(
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Image.file(File(a['path']!), width: 64, height: 64, fit: BoxFit.cover),
+                                      )
+                                    : Container(
+                                        width: 120,
+                                        height: 64,
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(10)),
+                                        child: Row(children: [
+                                          const Icon(Icons.description, size: 18),
+                                          const SizedBox(width: 4),
+                                          Expanded(child: Text(a['name']!, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11))),
+                                        ]),
+                                      ),
+                                Positioned(
+                                  top: -6,
+                                  right: -6,
+                                  child: GestureDetector(
+                                    onTap: () => setState(() => pending.remove(a)),
+                                    child: const CircleAvatar(radius: 10, child: Icon(Icons.close, size: 12)),
+                                  ),
+                                ),
+                              ]),
+                            ))
+                        .toList(),
+                  ),
+                ),
+              ),
             Focus(
               onKeyEvent: (n, e) {
                 if (e is KeyDownEvent &&
@@ -1152,31 +2165,21 @@ class _ChatPageState extends State<ChatPage> {
                 minLines: 1,
                 maxLines: 6,
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(hintText: 'Message likhun...', border: InputBorder.none),
+                decoration: const InputDecoration(hintText: 'Message', border: InputBorder.none),
               ),
             ),
             Row(children: [
+              IconButton(
+                icon: const Icon(Icons.add_circle_outline),
+                tooltip: 'Attach',
+                onPressed: _attachMenu,
+                visualDensity: VisualDensity.compact,
+              ),
               Flexible(
                 child: ActionChip(
                   avatar: const Icon(Icons.memory, size: 16),
                   label: Text(modelById(c.model).name, overflow: TextOverflow.ellipsis),
                   onPressed: () => _pickModel(c),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-              const SizedBox(width: 6),
-              PopupMenuButton<String>(
-                onSelected: (v) async {
-                  if (v == 'Custom' && !await _editCustom()) return;
-                  setState(() => c.persona = v);
-                  _save();
-                },
-                itemBuilder: (_) => [...personas.keys, 'Custom']
-                    .map((k) => CheckedPopupMenuItem<String>(value: k, checked: c.persona == k, child: Text(k)))
-                    .toList(),
-                child: Chip(
-                  avatar: const Icon(Icons.tune, size: 16),
-                  label: Text(c.persona),
                   visualDensity: VisualDensity.compact,
                 ),
               ),
@@ -1198,97 +2201,28 @@ class _ChatPageState extends State<ChatPage> {
     if (!ready || current == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+    if (_user == null && !_guest) {
+      return LoginPage(
+        onGoogle: _signIn,
+        onSkip: () async {
+          final p = await SharedPreferences.getInstance();
+          await p.setBool('guest', true);
+          if (mounted) setState(() => _guest = true);
+        },
+      );
+    }
     final c = current!;
     return Scaffold(
       appBar: AppBar(
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16)),
-          Text('${modelById(c.model).name} · ${c.persona}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+          Text(modelById(c.model).name, style: const TextStyle(fontSize: 11, color: Colors.grey)),
         ]),
         actions: [
           IconButton(icon: const Icon(Icons.add_comment_outlined), tooltip: 'New chat', onPressed: _newChatTap),
         ],
       ),
-      drawer: Drawer(
-        child: SafeArea(
-          child: Column(children: [
-            ListTile(
-              leading: const Icon(Icons.add),
-              title: const Text('New chat'),
-              onTap: () {
-                Navigator.pop(context);
-                _newChatTap();
-              },
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: TextField(
-                onChanged: (v) => setState(() => query = v),
-                decoration: InputDecoration(
-                  hintText: 'Search chats',
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  isDense: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-            SwitchListTile(
-              dense: true,
-              title: const Text('Archived'),
-              value: showArchived,
-              onChanged: (v) => setState(() => showArchived = v),
-            ),
-            Expanded(child: ListView(children: _chatTiles())),
-            const Divider(height: 1),
-            Builder(builder: (_) {
-              final u = _user;
-              return ListTile(
-                dense: true,
-                leading: Icon(u == null ? Icons.login : Icons.cloud_done),
-                title: Text(u == null ? 'Sign in with Google' : (u.email ?? 'Signed in'), maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: u == null ? const Text('Cloud sync on korte') : Text(_syncing ? 'Syncing...' : (_lastSync.isEmpty ? 'Tap to sync' : 'Synced $_lastSync')),
-                onTap: () {
-                  if (u == null) {
-                    Navigator.pop(context);
-                    _signIn();
-                  } else {
-                    syncNow(manual: true);
-                  }
-                },
-              );
-            }),
-            ListTile(
-              leading: const Icon(Icons.system_update),
-              title: const Text('Check for update'),
-              onTap: () {
-                Navigator.pop(context);
-                Updater.check(context, manual: true);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.settings),
-              title: const Text('Settings'),
-              onTap: () async {
-                Navigator.pop(context);
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => SettingsPage(
-                      onClearAll: _clearAll,
-                      onSignIn: _signIn,
-                      onSignOut: _signOut,
-                      onSync: () => syncNow(manual: true),
-                      onProfileChanged: _scheduleSync,
-                      onExportAll: () => _copy(chats.map(_exportText).join('\n-----\n'), 'All chats copied'),
-                    ),
-                  ),
-                );
-                if (mounted) setState(() {});
-              },
-            ),
-          ]),
-        ),
-      ),
+      drawer: _drawer(c),
       body: Column(children: [
         Expanded(
           child: c.msgs.isEmpty
@@ -1313,6 +2247,8 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function() onSignOut;
   final VoidCallback onSync;
   final VoidCallback onProfileChanged;
+  final VoidCallback onCheckUpdate;
+  final VoidCallback onOpenArchived;
   const SettingsPage({
     super.key,
     required this.onClearAll,
@@ -1321,6 +2257,8 @@ class SettingsPage extends StatefulWidget {
     required this.onSignOut,
     required this.onSync,
     required this.onProfileChanged,
+    required this.onCheckUpdate,
+    required this.onOpenArchived,
   });
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -1372,7 +2310,7 @@ class _SettingsPageState extends State<SettingsPage> {
             return ListTile(
               leading: const Icon(Icons.login),
               title: const Text('Sign in with Google'),
-              subtitle: const Text('Chat history cloud-e save o sync hobe'),
+              subtitle: const Text('Your chats are saved and synced to the cloud'),
               onTap: widget.onSignIn,
             );
           }
@@ -1396,7 +2334,7 @@ class _SettingsPageState extends State<SettingsPage> {
           maxLength: 1000,
           decoration: const InputDecoration(
             labelText: 'Custom instructions',
-            hintText: 'jemon: ami Bangla-te kotha boli, chhoto uttor dao',
+            hintText: 'e.g. I speak Bangla, keep answers short',
             border: OutlineInputBorder(),
           ),
           onChanged: (v) {
@@ -1407,7 +2345,7 @@ class _SettingsPageState extends State<SettingsPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Memory'),
-          subtitle: const Text('"remember: ..." ba "mone rakho: ..." likhle AI mone rakhbe'),
+          subtitle: const Text('Say "remember: ..." in a chat and the AI will keep it in mind'),
           value: AppSettings.memoryOn,
           onChanged: (v) {
             setState(() => AppSettings.memoryOn = v);
@@ -1429,7 +2367,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         TextField(
           controller: _memCtrl,
-          decoration: const InputDecoration(hintText: 'Notun memory jog korun, Enter chapun', isDense: true),
+          decoration: const InputDecoration(hintText: 'Add a memory and press Enter', isDense: true),
           onSubmitted: (v) {
             final t = v.trim();
             if (t.isEmpty || AppSettings.memory.length >= 50) return;
@@ -1453,7 +2391,7 @@ class _SettingsPageState extends State<SettingsPage> {
             setState(() {});
           },
         ),
-        _sec('Defaults for new chats'),
+        _sec('Default model'),
         DropdownButtonFormField<String>(
           value: modelList.any((m) => m.id == AppSettings.model) ? AppSettings.model : 'auto',
           decoration: const InputDecoration(labelText: 'Model'),
@@ -1466,19 +2404,8 @@ class _SettingsPageState extends State<SettingsPage> {
             AppSettings.save();
           },
         ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          value: personas.containsKey(AppSettings.mode) || AppSettings.mode == 'Custom' ? AppSettings.mode : 'Bondhu',
-          decoration: const InputDecoration(labelText: 'Chat mode'),
-          items: [...personas.keys, 'Custom'].map((k) => DropdownMenuItem(value: k, child: Text(k))).toList(),
-          onChanged: (v) {
-            if (v == null) return;
-            setState(() => AppSettings.mode = v);
-            AppSettings.save();
-          },
-        ),
         _sec('Response'),
-        Text('Temperature: ${AppSettings.temp.toStringAsFixed(1)}  (kom = focused, beshi = creative)'),
+        Text('Temperature: ${AppSettings.temp.toStringAsFixed(1)}  (lower = focused, higher = creative)'),
         Slider(
           value: AppSettings.temp,
           min: 0,
@@ -1486,6 +2413,17 @@ class _SettingsPageState extends State<SettingsPage> {
           divisions: 15,
           onChanged: (v) => setState(() => AppSettings.temp = v),
           onChangeEnd: (_) => AppSettings.save(),
+        ),
+        _sec('App'),
+        ListTile(
+          leading: const Icon(Icons.archive_outlined),
+          title: const Text('Archived chats'),
+          onTap: widget.onOpenArchived,
+        ),
+        ListTile(
+          leading: const Icon(Icons.system_update),
+          title: const Text('Check for updates'),
+          onTap: widget.onCheckUpdate,
         ),
         _sec('Data'),
         ListTile(
@@ -1501,7 +2439,7 @@ class _SettingsPageState extends State<SettingsPage> {
               context: context,
               builder: (_) => AlertDialog(
                 title: const Text('Clear all?'),
-                content: const Text('Shob chat muche jabe, ferot ana jabe na.'),
+                content: const Text('All chats will be deleted and cannot be recovered.'),
                 actions: [
                   TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
                   FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Clear')),
@@ -1515,7 +2453,7 @@ class _SettingsPageState extends State<SettingsPage> {
           },
         ),
         _sec('API usage'),
-        const Text('Usage info app theke dekha jay na. Groq: console.groq.com, OpenRouter: openrouter.ai/activity e dekhun.'),
+        const Text('Usage cannot be shown in the app. Check console.groq.com and openrouter.ai/activity.'),
         _sec('About'),
         ListTile(leading: const Icon(Icons.info_outline), title: const Text('Version'), subtitle: Text(ver)),
       ]),

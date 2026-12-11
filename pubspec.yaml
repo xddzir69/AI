@@ -1,6 +1,6 @@
 name: my_chat
 description: My free AI chat
-version: 5.0.0+1
+version: 6.0.0+1
 environment:
   sdk: ">=3.3.0 <4.0.0"
 dependencies:
@@ -14,6 +14,12 @@ dependencies:
   open_filex: ^4.5.0
   markdown: ^7.2.0
   supabase_flutter: ^2.9.0
+  image_picker: ^1.1.2
+  file_picker: ^8.1.2
+  archive: any
+  printing: ^5.13.1
+  pdf: ^3.11.1
+  syncfusion_flutter_pdf: any
 dev_dependencies:
   flutter_launcher_icons: ^0.14.3
 flutter_launcher_icons:
@@ -21,7 +27,7 @@ flutter_launcher_icons:
   ios: false
   image_path: "assets/icon.png"
   min_sdk_android: 21
-  adaptive_icon_background: "#1F4D45"
+  adaptive_icon_background: "#1B1F3B"
   adaptive_icon_foreground: "assets/icon_fg.png"
 flutter:
   uses-material-design: true
