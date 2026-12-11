@@ -22,7 +22,7 @@ jobs:
         run: |
           f=android/app/src/main/AndroidManifest.xml
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <application|' $f
-          sed -i 's|android:label="my_chat"|android:label="My AI Chat"|' $f
+          sed -i 's|android:label="my_chat"|android:label="Kotha"|' $f
           python3 - << 'PY'
           f = 'android/app/src/main/AndroidManifest.xml'
           s = open(f).read()
