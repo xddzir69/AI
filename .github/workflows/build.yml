@@ -34,21 +34,38 @@ jobs:
         run: |
           mkdir -p ~/.android
           cp debug.keystore ~/.android/debug.keystore
-      - run: flutter pub get
+      - name: Get packages
+        shell: bash
+        run: flutter pub get 2>&1 | tee build.log
       - name: App icon
         continue-on-error: true
         run: dart run flutter_launcher_icons
       - name: Build APK (auto-raises compileSdk if a plugin needs it)
+        shell: bash
         run: |
           f=$(ls android/app/build.gradle.kts android/app/build.gradle 2>/dev/null | head -1)
           echo "android.suppressUnsupportedCompileSdk=36,37,38" >> android/gradle.properties
           ok=0
           for v in 36 37 38; do
             sed -i -E "s/^([[:space:]]*)compileSdk(Version)?[[:space:]]*=?[[:space:]]*[^[:space:]]+.*$/\1compileSdk = $v/" "$f"
-            echo "=== Trying compileSdk $v ==="
-            if flutter build apk --release --build-number=${{ github.run_number }}; then ok=1; break; fi
+            echo "=== Trying compileSdk $v ===" | tee -a build.log
+            if flutter build apk --release --build-number=${{ github.run_number }} 2>&1 | tee -a build.log; then ok=1; break; fi
           done
           [ "$ok" = "1" ]
+      - name: Error summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo '## Build errors (send this box)'
+            echo '```'
+            if [ -f build.log ]; then
+              grep -n -B2 -A10 -E "Error:|error:|What went wrong|FAILURE|Could not|Execution failed|version solving|Because " build.log | head -120
+            else
+              echo "no log (failed before packages step)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: cp build/app/outputs/flutter-apk/app-release.apk my-chat.apk
       - uses: softprops/action-gh-release@v2
         with:
