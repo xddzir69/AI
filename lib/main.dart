@@ -2393,7 +2393,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _sec('Default model'),
         DropdownButtonFormField<String>(
-          value: modelList.any((m) => m.id == AppSettings.model) ? AppSettings.model : 'auto',
+          initialValue: modelList.any((m) => m.id == AppSettings.model) ? AppSettings.model : 'auto',
           decoration: const InputDecoration(labelText: 'Model'),
           items: modelList
               .map((m) => DropdownMenuItem(value: m.id, child: Text('${m.name} (${m.provider}, ${m.paid ? 'paid' : 'free'})')))
