@@ -22,18 +22,24 @@ jobs:
         run: |
           cat >> android/build.gradle.kts <<'GRADLE'
 
-          // Ensure every Android plugin module uses API 36.
+          // Set compileSdk as soon as each Android plugin is applied.
+          // Avoid afterEvaluate: some subprojects may already be evaluated.
           subprojects {
-              afterEvaluate {
-                  val androidExtension = extensions.findByName("android")
-                  if (androidExtension != null) {
-                      val setter = androidExtension.javaClass.methods.firstOrNull {
-                          it.name == "setCompileSdkVersion" &&
-                          it.parameterCount == 1 &&
-                          it.parameterTypes[0] == Int::class.javaPrimitiveType
-                      }
-                      setter?.invoke(androidExtension, 36)
+              fun setAndroidCompileSdk() {
+                  val androidExtension = extensions.findByName("android") ?: return
+                  val setter = androidExtension.javaClass.methods.firstOrNull {
+                      (it.name == "setCompileSdk" || it.name == "setCompileSdkVersion") &&
+                      it.parameterCount == 1 &&
+                      it.parameterTypes[0] == Int::class.javaPrimitiveType
                   }
+                  setter?.invoke(androidExtension, 36)
+              }
+
+              plugins.withId("com.android.application") {
+                  setAndroidCompileSdk()
+              }
+              plugins.withId("com.android.library") {
+                  setAndroidCompileSdk()
               }
           }
           GRADLE
