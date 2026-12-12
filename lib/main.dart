@@ -46,6 +46,8 @@ const modelList = <ModelInfo>[
   ModelInfo('auto', 'Auto', 'Auto', false, 'Picks the best free model for each message (never paid)'),
   ModelInfo('openai/gpt-oss-120b', 'GPT-OSS 120B', 'Groq', false, 'Smartest free model, great for most tasks'),
   ModelInfo('openai/gpt-oss-20b', 'GPT-OSS 20B', 'Groq', false, 'Smaller and faster'),
+  ModelInfo('gemini-flash-latest', 'Gemini Flash', 'Google', false, 'Google\'s current Flash model. Great for Bangla and photos (free tier has limits)'),
+  ModelInfo('gemini-3.5-flash-lite', 'Gemini Flash-Lite', 'Google', false, 'Lighter and faster (free tier has limits)'),
   ModelInfo('cognitivecomputations/dolphin-mistral-24b-venice-edition', 'Venice Uncensored', 'OpenRouter', true,
       'Paid: needs OpenRouter credit. Less restricted'),
 ];
