@@ -138,6 +138,68 @@ Future<void> main() async {
   runApp(const MyApp());
 }
 
+ThemeData buildTheme(Brightness b) {
+  final dark = b == Brightness.dark;
+  const ink = Color(0xFF1B1F3B);
+  final gold = dark ? const Color(0xFFD8B25A) : const Color(0xFFB8892B);
+  final bg = dark ? const Color(0xFF0F111A) : const Color(0xFFFAF6EE);
+  final surf = dark ? const Color(0xFF161927) : const Color(0xFFFFFDF8);
+  final hi = dark ? const Color(0xFF1F2335) : const Color(0xFFF3ECDD);
+  final hiest = dark ? const Color(0xFF272C42) : const Color(0xFFE9E0CC);
+  final text = dark ? const Color(0xFFEDE8DC) : const Color(0xFF1D1B16);
+  final sub = dark ? const Color(0xFF9EA2B5) : const Color(0xFF6B655A);
+  final line = dark ? const Color(0xFF2E3350) : const Color(0xFFE4DCCB);
+  final cs = ColorScheme.fromSeed(seedColor: ink, brightness: b).copyWith(
+    primary: dark ? gold : ink,
+    onPrimary: dark ? const Color(0xFF14110A) : const Color(0xFFFAF6EE),
+    primaryContainer: dark ? const Color(0xFF2A2F4A) : const Color(0xFFEFE6D2),
+    onPrimaryContainer: text,
+    secondary: gold,
+    surface: surf,
+    surfaceContainerHigh: hi,
+    surfaceContainerHighest: hiest,
+    onSurface: text,
+    onSurfaceVariant: sub,
+    outline: line,
+    outlineVariant: line,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: cs,
+    scaffoldBackgroundColor: bg,
+    appBarTheme: AppBarTheme(
+      backgroundColor: bg,
+      foregroundColor: text,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      titleTextStyle: TextStyle(fontFamily: 'serif', fontSize: 19, fontWeight: FontWeight.w600, color: text),
+    ),
+    drawerTheme: DrawerThemeData(backgroundColor: surf),
+    dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: dark ? hiest : ink,
+      contentTextStyle: TextStyle(color: dark ? text : const Color(0xFFFAF6EE)),
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: surf,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: line)),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: surf,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: hi,
+      side: BorderSide(color: line),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      labelStyle: TextStyle(color: text, fontSize: 13),
+    ),
+  );
+}
+
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
   @override
@@ -147,8 +209,8 @@ class MyApp extends StatelessWidget {
           title: appName,
           debugShowCheckedModeBanner: false,
           themeMode: mode,
-          theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFF3D7A6E), brightness: Brightness.light),
-          darkTheme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFF3D7A6E), brightness: Brightness.dark),
+          theme: buildTheme(Brightness.light),
+          darkTheme: buildTheme(Brightness.dark),
           home: const ChatPage(),
         ),
       );
@@ -627,7 +689,7 @@ class LoginPage extends StatelessWidget {
   Widget _pill(BuildContext context, Widget icon, String label, VoidCallback f, {bool subtle = false}) {
     final cs = Theme.of(context).colorScheme;
     return Material(
-      color: subtle ? Colors.transparent : cs.surfaceContainerHigh,
+      color: subtle ? Colors.transparent : cs.primary,
       shape: const StadiumBorder(),
       child: InkWell(
         customBorder: const StadiumBorder(),
@@ -637,7 +699,7 @@ class LoginPage extends StatelessWidget {
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             icon,
             const SizedBox(width: 12),
-            Text(label, style: TextStyle(fontSize: 17, color: subtle ? cs.onSurfaceVariant : cs.onSurface)),
+            Text(label, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w500, color: subtle ? cs.onSurfaceVariant : cs.onPrimary)),
           ]),
         ),
       ),
@@ -649,7 +711,7 @@ class LoginPage extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       body: Stack(children: [
-        Positioned.fill(child: CustomPaint(painter: _GridPainter(cs.onSurface))),
+        Positioned.fill(child: CustomPaint(painter: _GridPainter(cs.secondary))),
         SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -658,16 +720,24 @@ class LoginPage extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 28),
                 child: Column(children: [
                   const Spacer(flex: 3),
-                  const Text(appName, style: TextStyle(fontSize: 68, fontWeight: FontWeight.w700, letterSpacing: -2)),
+                  const Text(appName, style: TextStyle(fontFamily: 'serif', fontSize: 64, fontWeight: FontWeight.w600, letterSpacing: 2)),
+                  const SizedBox(height: 14),
+                  Container(width: 56, height: 2, color: cs.secondary),
                   const Spacer(flex: 4),
-                  const Text('Welcome to $appName.', style: TextStyle(fontSize: 21)),
+                  const Text('Welcome to $appName.', style: TextStyle(fontFamily: 'serif', fontSize: 23)),
                   const SizedBox(height: 12),
                   Text('Your free AI chat in Bangla and English.\nSign in to continue.',
                       textAlign: TextAlign.center, style: TextStyle(fontSize: 15, color: cs.onSurfaceVariant)),
                   const Spacer(flex: 2),
                   _pill(
                     context,
-                    const Text('G', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF4285F4))),
+                    Container(
+                      width: 30,
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                      child: const Text('G', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF4285F4))),
+                    ),
                     'Continue with Google',
                     onGoogle,
                   ),
@@ -817,7 +887,7 @@ class _DotsState extends State<_Dots> with SingleTickerProviderStateMixin {
             final o = 0.3 + 0.7 * (t < 0.5 ? t * 2 : (1 - t) * 2);
             return Padding(
               padding: const EdgeInsets.all(3),
-              child: Opacity(opacity: o, child: const CircleAvatar(radius: 4)),
+              child: Opacity(opacity: o, child: CircleAvatar(radius: 4, backgroundColor: Theme.of(context).colorScheme.secondary)),
             );
           }),
         ),
@@ -842,6 +912,7 @@ class _ChatPageState extends State<ChatPage> {
   bool ready = false;
   bool _stop = false;
   bool _stick = true;
+  bool _showJump = false;
   http.Client? _client;
   StreamSubscription? _authSub;
   Timer? _syncTimer;
@@ -860,7 +931,10 @@ class _ChatPageState extends State<ChatPage> {
       }
     });
     sc.addListener(() {
-      if (sc.hasClients) _stick = sc.position.maxScrollExtent - sc.position.pixels < 120;
+      if (!sc.hasClients) return;
+      _stick = sc.position.maxScrollExtent - sc.position.pixels < 120;
+      final show = !_stick && sc.position.maxScrollExtent > 400;
+      if (show != _showJump) setState(() => _showJump = show);
     });
     _load();
     _loadFreeModels();
@@ -1147,9 +1221,11 @@ class _ChatPageState extends State<ChatPage> {
             child: Row(children: [
               Icon(Icons.auto_awesome, color: cs.primary),
               const SizedBox(width: 10),
-              const Text(appName, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+              const Text(appName, style: TextStyle(fontFamily: 'serif', fontSize: 24, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
             ]),
           ),
+          Container(height: 1, margin: const EdgeInsets.symmetric(horizontal: 20), color: cs.secondary.withAlpha(110)),
+          const SizedBox(height: 6),
           ListTile(
             dense: true,
             leading: const Icon(Icons.photo_library_outlined),
@@ -1162,7 +1238,7 @@ class _ChatPageState extends State<ChatPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
             child: Row(children: [
-              const Text('Projects', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600)),
+              const Text('PROJECTS', style: TextStyle(fontSize: 11, letterSpacing: 1.2, color: Colors.grey, fontWeight: FontWeight.w600)),
               const Spacer(),
               IconButton(icon: const Icon(Icons.add, size: 20), tooltip: 'New project', onPressed: _newProject),
             ]),
@@ -1620,6 +1696,7 @@ class _ChatPageState extends State<ChatPage> {
     final hasAtt = override == null && pending.isNotEmpty;
     if ((text.isEmpty && !hasAtt) || busy || current == null) return;
     final chat = current!;
+    HapticFeedback.selectionClick();
     final mm = RegExp(r'^(remember|mone rakho|mone rekho|মনে রাখো|মনে রেখো)\s*[:,\-]?\s*(.+)$',
             caseSensitive: false, dotAll: true)
         .firstMatch(text);
@@ -1908,12 +1985,14 @@ class _ChatPageState extends State<ChatPage> {
   // ---------- UI pieces ----------
   Widget _hdr(String t) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-        child: Text(t, style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600)),
+        child: Text(t.toUpperCase(), style: const TextStyle(fontSize: 11, letterSpacing: 1.2, color: Colors.grey, fontWeight: FontWeight.w600)),
       );
 
   Widget _tile(Chat x) => ListTile(
         dense: true,
         selected: x == current,
+        selectedTileColor: Theme.of(context).colorScheme.secondary.withAlpha(28),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         leading: x.pinned ? const Icon(Icons.push_pin, size: 16) : null,
         horizontalTitleGap: 4,
         title: Text(x.title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -1999,11 +2078,20 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           if (m.atts.isNotEmpty) _attWrap(m),
           if (m.content.isNotEmpty) Container(
-            margin: const EdgeInsets.only(top: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            margin: const EdgeInsets.only(top: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
             constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
-            decoration: BoxDecoration(color: cs.primaryContainer, borderRadius: BorderRadius.circular(18)),
-            child: SelectableText(m.content, style: TextStyle(fontSize: 15, color: cs.onPrimaryContainer)),
+            decoration: BoxDecoration(
+              color: cs.primaryContainer,
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(18),
+                topRight: Radius.circular(18),
+                bottomLeft: Radius.circular(18),
+                bottomRight: Radius.circular(4),
+              ),
+              border: Border.all(color: cs.outlineVariant),
+            ),
+            child: SelectableText(m.content, style: TextStyle(fontSize: 15.5, height: 1.45, color: cs.onSurface)),
           ),
           Row(mainAxisSize: MainAxisSize.min, children: [
             Text(time, style: small),
@@ -2014,13 +2102,32 @@ class _ChatPageState extends State<ChatPage> {
       );
     }
 
+    final serif = TextStyle(fontFamily: 'serif', color: cs.onSurface, height: 1.35);
     final style = MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
-      p: const TextStyle(fontSize: 15.5, height: 1.5),
+      p: TextStyle(fontFamily: 'serif', fontSize: 16.5, height: 1.6, color: cs.onSurface),
+      h1: serif.copyWith(fontSize: 23, fontWeight: FontWeight.w700),
+      h2: serif.copyWith(fontSize: 20, fontWeight: FontWeight.w700),
+      h3: serif.copyWith(fontSize: 17.5, fontWeight: FontWeight.w700),
+      strong: const TextStyle(fontWeight: FontWeight.w700),
+      a: TextStyle(color: cs.secondary, decoration: TextDecoration.underline),
+      listBullet: TextStyle(color: cs.secondary, fontSize: 16),
+      blockquote: TextStyle(fontFamily: 'serif', fontStyle: FontStyle.italic, color: cs.onSurfaceVariant),
+      blockquoteDecoration: BoxDecoration(border: Border(left: BorderSide(color: cs.secondary, width: 3))),
+      horizontalRuleDecoration: BoxDecoration(border: Border(top: BorderSide(color: cs.outlineVariant))),
       code: TextStyle(fontFamily: 'monospace', fontSize: 13.5, backgroundColor: cs.surfaceContainerHighest),
     );
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.only(top: 18),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(children: [
+            Icon(Icons.auto_awesome, size: 14, color: cs.secondary),
+            const SizedBox(width: 6),
+            Text(appName,
+                style: TextStyle(fontFamily: 'serif', fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 0.6, color: cs.onSurfaceVariant)),
+          ]),
+        ),
         if (m.content.isEmpty && streaming)
           const _Dots()
         else if (m.error)
@@ -2072,20 +2179,54 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _welcome() {
+    final cs = Theme.of(context).colorScheme;
     const ideas = ['Write a short story', 'Build a simple calculator in Python', 'Draft a polite email in Bangla', 'Explain AI in simple words'];
+    const icons = [Icons.edit_note, Icons.code, Icons.mail_outline, Icons.lightbulb_outline];
+    final w = (MediaQuery.of(context).size.width - 48 - 12) / 2;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.auto_awesome, size: 40, color: Theme.of(context).colorScheme.primary),
+          Icon(Icons.auto_awesome, size: 30, color: cs.secondary),
+          const SizedBox(height: 14),
+          const Text('What can I help with?',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontFamily: 'serif', fontSize: 28, fontWeight: FontWeight.w600, height: 1.2)),
           const SizedBox(height: 12),
-          const Text('What can I help with?', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 20),
+          Container(width: 48, height: 2, color: cs.secondary),
+          const SizedBox(height: 10),
+          Text('Ask in Bangla or English', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 14)),
+          const SizedBox(height: 26),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: ideas.map((t) => ActionChip(label: Text(t), onPressed: () => send(t))).toList(),
+            spacing: 12,
+            runSpacing: 12,
+            children: List.generate(ideas.length, (i) {
+              return SizedBox(
+                width: w,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: cs.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: cs.outlineVariant),
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => send(ideas[i]),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Icon(icons[i], size: 20, color: cs.secondary),
+                          const SizedBox(height: 10),
+                          Text(ideas[i], style: const TextStyle(fontSize: 13.5, height: 1.3)),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
           ),
         ]),
       ),
@@ -2102,9 +2243,10 @@ class _ChatPageState extends State<ChatPage> {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
           decoration: BoxDecoration(
-            color: cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: focus.hasFocus ? cs.primary : cs.outlineVariant, width: focus.hasFocus ? 1.5 : 1),
+            color: cs.surface,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: focus.hasFocus ? cs.secondary : cs.outlineVariant, width: focus.hasFocus ? 1.5 : 1),
+            boxShadow: [BoxShadow(color: Colors.black.withAlpha(20), blurRadius: 18, offset: const Offset(0, 4))],
           ),
           child: Column(children: [
             if (pending.isNotEmpty)
@@ -2164,7 +2306,7 @@ class _ChatPageState extends State<ChatPage> {
                 minLines: 1,
                 maxLines: 6,
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(hintText: 'Message', border: InputBorder.none),
+                decoration: const InputDecoration(hintText: 'Message ${appName}', border: InputBorder.none),
               ),
             ),
             Row(children: [
@@ -2207,24 +2349,42 @@ class _ChatPageState extends State<ChatPage> {
     return Scaffold(
       appBar: AppBar(
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16)),
-          Text(modelById(c.model).name, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+          Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: 'serif', fontSize: 17, fontWeight: FontWeight.w600)),
+          Text(modelById(c.model).name, style: const TextStyle(fontSize: 11, letterSpacing: 0.4, color: Colors.grey)),
         ]),
         actions: [
-          IconButton(icon: const Icon(Icons.add_comment_outlined), tooltip: 'New chat', onPressed: _newChatTap),
+          IconButton(icon: const Icon(Icons.edit_square), tooltip: 'New chat', onPressed: _newChatTap),
         ],
+        bottom: const PreferredSize(preferredSize: Size.fromHeight(1), child: Divider(height: 1)),
       ),
       drawer: _drawer(c),
       body: Column(children: [
         Expanded(
-          child: c.msgs.isEmpty
-              ? _welcome()
-              : ListView.builder(
-                  controller: sc,
-                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
-                  itemCount: c.msgs.length,
-                  itemBuilder: (_, i) => _msgTile(c, i),
+          child: Stack(fit: StackFit.expand, children: [
+            c.msgs.isEmpty
+                ? _welcome()
+                : ListView.builder(
+                    controller: sc,
+                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 16),
+                    itemCount: c.msgs.length,
+                    itemBuilder: (_, i) => _msgTile(c, i),
+                  ),
+            if (_showJump && c.msgs.isNotEmpty)
+              Positioned(
+                right: 16,
+                bottom: 8,
+                child: FloatingActionButton.small(
+                  heroTag: 'jump',
+                  elevation: 2,
+                  onPressed: () {
+                    _stick = true;
+                    _scrollDown(force: true);
+                    setState(() => _showJump = false);
+                  },
+                  child: const Icon(Icons.arrow_downward),
                 ),
+              ),
+          ]),
         ),
         _composer(c),
       ]),
@@ -2287,7 +2447,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _sec(String t) => Padding(
         padding: const EdgeInsets.only(top: 20, bottom: 8),
-        child: Text(t, style: TextStyle(fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary)),
+        child: Text(t.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 1.3, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.secondary)),
       );
 
   @override
